@@ -7,18 +7,30 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.api.deps import db_engine, get_db, get_redis
+from src.api.deps import (
+    Principal,
+    current_principal,
+    db_engine,
+    enforce_daily_rate_limit,
+    get_current_plan,
+    get_db,
+    get_redis,
+    refit_limit,
+    require_plan,
+    require_platform_admin,
+)
 from src.api.routers import auth as auth_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
-from src.api.serializers import MODEL_VERSION
+from src.api.serializers import MODEL_VERSION, serialize_prediction
+from src.config import ENVIRONMENT
 from src.match_queries import (
     BetSortField,
     SortDir,
@@ -89,6 +101,9 @@ async def lifespan(app: FastAPI):
 # App
 # ---------------------------------------------------------------------------
 
+# /docs, /redoc and /openapi.json publish the whole API surface: dev only.
+_docs = {} if ENVIRONMENT != "production" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
 app = FastAPI(
     title="EdgeAI Trading Terminal API",
     version="1.0.0",
@@ -97,6 +112,7 @@ app = FastAPI(
         "Exposes prediction probabilities, bet history, and system controls."
     ),
     lifespan=lifespan,
+    **_docs,
 )
 
 app.add_middleware(
@@ -120,12 +136,6 @@ app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
 # ---------------------------------------------------------------------------
 
 
-class HealthResponse(BaseModel):
-    status: str
-    teams_fitted: int
-    database: str
-
-
 class UpcomingMatchOut(BaseModel):
     id: str
     date: datetime
@@ -135,30 +145,6 @@ class UpcomingMatchOut(BaseModel):
     sport_key: str | None
 
     model_config = ConfigDict(from_attributes=True)
-
-
-class HistoryItem(BaseModel):
-    """One settled prediction row, including denormalised match context."""
-
-    id: int
-    created_at: datetime
-    # Match context (fetched via lazy-loaded relationship while session is open)
-    match_date: datetime
-    home_team: str
-    away_team: str
-    home_score: int | None
-    away_score: int | None
-    sport_key: str | None
-    # Prediction fields
-    home_prob: float
-    draw_prob: float
-    away_prob: float
-    recommended_selection: str | None
-    recommended_stake_percent: float
-    profit: float
-    was_win: bool | None
-    edge_used: float | None
-    settled_at: datetime | None
 
 
 class PredictRequest(BaseModel):
@@ -208,23 +194,6 @@ class TournamentOut(BaseModel):
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@app.get(
-    "/health",
-    response_model=HealthResponse,
-    tags=["System"],
-    summary="Liveness check",
-)
-def health(request: Request) -> HealthResponse:
-    """Returns server status, number of teams the model knows, and DB target (no credentials)."""
-    ge: GoalEngine = request.app.state.goal_engine
-    url = db_engine.url
-    return HealthResponse(
-        status="ok",
-        teams_fitted=len(ge.teams),
-        database=f"{url.get_backend_name()}://{url.host or 'localhost'}:{url.port or 5432}/{url.database}",
-    )
-
-
 @app.get("/healthz", tags=["System"], summary="Liveness probe")
 def healthz() -> dict:
     """
@@ -253,14 +222,16 @@ def readyz(
     try:
         db.execute(text("SELECT 1"))
         checks["db"] = "ok"
-    except Exception as exc:  # noqa: BLE001 — a readiness check must never itself 500
-        checks["db"] = f"error: {exc}"
+    except Exception:  # noqa: BLE001 — a readiness check must never itself 500
+        logger.exception("readyz: database check failed")
+        checks["db"] = "error"
 
     try:
         redis_client.ping()
         checks["redis"] = "ok"
-    except Exception as exc:  # noqa: BLE001
-        checks["redis"] = f"error: {exc}"
+    except Exception:  # noqa: BLE001
+        logger.exception("readyz: redis check failed")
+        checks["redis"] = "error"
 
     all_ok = all(v == "ok" for v in checks.values())
     return JSONResponse(status_code=200 if all_ok else 503, content=checks)
@@ -271,6 +242,7 @@ def readyz(
     response_model=list[TournamentOut],
     tags=["Matches"],
     summary="Tournaments currently in season",
+    dependencies=[Depends(current_principal)],
 )
 def active_tournaments() -> list[TournamentOut]:
     """
@@ -290,6 +262,7 @@ def active_tournaments() -> list[TournamentOut]:
 )
 def upcoming_matches(
     horizon_days: int | None = None,
+    principal: Principal = Depends(enforce_daily_rate_limit),
     db: Session = Depends(get_db),
 ) -> list[UpcomingMatchOut]:
     """
@@ -312,56 +285,33 @@ def upcoming_matches(
     ]
 
 
+# TODO(week 2): the PUBLIC track-record page gets its OWN redacted endpoint
+# (e.g. GET /v1/public/track-record: settled results only, no stake/edge/probabilities).
+# Do NOT reopen /history for it: /history is authenticated and tier-gated.
 @app.get(
     "/history",
-    response_model=list[HistoryItem],
     tags=["History"],
-    summary="Settled bet history (sorted)",
+    summary="Prediction history",
 )
-def bet_history(
-    sort_by: BetSortField = BetSortField.DATE,
+def prediction_history(
     sort_dir: SortDir = SortDir.DESC,
     settled_only: bool = True,
+    limit: int = Query(100, ge=1, le=500),
+    principal: Principal = Depends(enforce_daily_rate_limit),
+    plan: str = Depends(get_current_plan),
     db: Session = Depends(get_db),
-) -> list[HistoryItem]:
+) -> list[dict]:
     """
-    Prediction history for the Trading Terminal history view.
+    Past predictions, newest kickoff first by default.
 
-    Sorting is fully delegated to SQLite — no in-memory sort, safe for large tables.
-
-    - **sort_by**: `date` | `pnl` | `result`
-    - **sort_dir**: `asc` | `desc`
-    - **settled_only**: `false` to include pending/unsettled bets (live positions view)
+    Fields are tier-gated by serialize_prediction exactly like /v1/predictions.
+    Always ordered by kickoff: ordering by profit/outcome would leak the
+    hidden ordering of fields a free or pro caller isn't allowed to see.
     """
-    stmt = get_bet_history(sort_by=sort_by, sort_dir=sort_dir, settled_only=settled_only)
-    predictions = db.execute(stmt).scalars().all()
-
-    # Build response while the session is still open so lazy-loaded .match works.
-    items: list[HistoryItem] = []
-    for p in predictions:
-        m: Match = p.match
-        items.append(
-            HistoryItem(
-                id=p.id,
-                created_at=p.created_at,
-                match_date=m.date,
-                home_team=m.home_team,
-                away_team=m.away_team,
-                home_score=m.home_score,
-                away_score=m.away_score,
-                sport_key=m.sport_key,
-                home_prob=p.home_prob,
-                draw_prob=p.draw_prob,
-                away_prob=p.away_prob,
-                recommended_selection=p.recommended_selection,
-                recommended_stake_percent=p.recommended_stake_percent,
-                profit=p.profit,
-                was_win=p.was_win,
-                edge_used=p.edge_used,
-                settled_at=p.settled_at,
-            )
-        )
-    return items
+    stmt = get_bet_history(
+        sort_by=BetSortField.DATE, sort_dir=sort_dir, settled_only=settled_only
+    ).limit(limit)
+    return [serialize_prediction(p, plan) for p in db.execute(stmt).scalars().all()]
 
 
 @app.post(
@@ -369,6 +319,7 @@ def bet_history(
     response_model=PredictResponse,
     tags=["Predictions"],
     summary="Run Dixon-Coles prediction for a fixture",
+    dependencies=[Depends(require_plan("pro")), Depends(enforce_daily_rate_limit)],
 )
 def predict(
     body: PredictRequest,
@@ -434,6 +385,7 @@ def predict(
     response_model=RefitResponse,
     tags=["System"],
     summary="Re-fit GoalEngine from current DB data",
+    dependencies=[Depends(require_platform_admin), Depends(refit_limit)],
 )
 def refit_model(
     request: Request,

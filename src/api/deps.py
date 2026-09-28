@@ -15,21 +15,25 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import jwt
 import redis as redis_lib
-from fastapi import Depends, HTTPException, Response
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.config import DATABASE_URL, REDIS_URL
+from src import config
+from src.config import DATABASE_URL, PLATFORM_ADMIN_ORG_ID, REDIS_URL
 from src.core.security import API_KEY_PREFIX, decode_access_token, hash_token
 from src.database import get_engine
 from src.models import ApiKey, Organization
+
+logger = logging.getLogger(__name__)
 
 _PLAN_RANK = {"free": 0, "pro": 1, "premium": 2}
 _PLAN_CACHE_TTL_SECONDS = 60
@@ -145,6 +149,15 @@ def require_role(*roles: str):
         return principal
 
     return _dependency
+
+
+def require_platform_admin(
+    principal: Principal = Depends(require_role("owner", "admin")),
+) -> Principal:
+    """403 unless the caller is an owner/admin of the platform operator's org."""
+    if not PLATFORM_ADMIN_ORG_ID or principal.org_id.lower() != PLATFORM_ADMIN_ORG_ID:
+        raise HTTPException(status_code=403, detail={"error": "platform_admin_only"})
+    return principal
 
 
 # ---------------------------------------------------------------------------
@@ -267,3 +280,79 @@ def enforce_daily_rate_limit(
     response.headers["X-RateLimit-Limit"] = str(limit)
     response.headers["X-RateLimit-Remaining"] = str(max(0, limit - count))
     return principal
+
+
+# ---------------------------------------------------------------------------
+# Request limits for routes with no org to key on (login, register) and for a
+# shared resource (refit). enforce_daily_rate_limit is per-org-per-day and
+# needs a resolved principal, so it can't cover these.
+#
+# ONE limiter: a fixed window in Redis (INCR + EXPIRE NX). Limits come from
+# src.config (env-configurable) and are read at call time. Every dependency
+# takes Depends(get_redis), so tests swap the client like everywhere else.
+# ---------------------------------------------------------------------------
+
+
+def client_ip(request: Request) -> str:
+    # ponytail: behind a reverse proxy this is the proxy's address unless uvicorn
+    # runs with --proxy-headers --forwarded-allow-ips=<proxy ip>; set both at deploy.
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit(
+    redis_client: redis_lib.Redis, scope: str, identity: str, limit: int, window: int
+) -> None:
+    """Allow `limit` calls per `window` seconds for (scope, identity); else 429.
+
+    Fails CLOSED: if Redis is unavailable the request is refused with 503 rather
+    than served unlimited. The warning names the scope only — never the identity
+    (IP/email) or anything from the request body.
+    """
+    key = f"rlim:{scope}:{identity}"
+    try:
+        pipe = redis_client.pipeline()
+        pipe.incr(key)
+        pipe.expire(key, window, nx=True)  # the window starts at the first call
+        pipe.ttl(key)
+        count, _, ttl = pipe.execute()
+    except redis_lib.RedisError:
+        logger.warning("rate limiter unavailable for scope=%s; failing closed", scope)
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "rate_limiter_unavailable"},
+            headers={"Retry-After": "5"},
+        ) from None
+    if count > limit:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "too_many_requests"},
+            headers={"Retry-After": str(max(ttl, 1))},
+        )
+
+
+def login_ip_ceiling(
+    request: Request, redis_client: redis_lib.Redis = Depends(get_redis)
+) -> None:
+    """One IP trying many emails. (The per-IP+email limit runs in the handler:
+    the body isn't parsed when dependencies run.)"""
+    rate_limit(
+        redis_client, "login-ip", client_ip(request),
+        config.LOGIN_IP_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,
+    )  # fmt: skip
+
+
+def register_limit(
+    request: Request, redis_client: redis_lib.Redis = Depends(get_redis)
+) -> None:
+    rate_limit(
+        redis_client, "register", client_ip(request),
+        config.REGISTER_RATE_LIMIT, config.REGISTER_RATE_WINDOW_SECONDS,
+    )  # fmt: skip
+
+
+def refit_limit(redis_client: redis_lib.Redis = Depends(get_redis)) -> None:
+    """One global counter: the refit is a shared, CPU-heavy resource."""
+    rate_limit(
+        redis_client, "refit", "global",
+        config.REFIT_RATE_LIMIT, config.REFIT_RATE_WINDOW_SECONDS,
+    )  # fmt: skip

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from sqlalchemy import Select, asc, desc, or_, select
+from sqlalchemy.orm import selectinload
 
 from src.models import Match, Prediction
 
@@ -113,6 +114,7 @@ def get_bet_history(
     stmt = (
         select(Prediction)
         .join(Match, Prediction.match_id == Match.id)
+        .options(selectinload(Prediction.match))
         .order_by(*order_clauses)
     )
 

@@ -53,6 +53,25 @@ def _database_url() -> str:
 DATABASE_URL = _database_url()
 PREDICTION_HORIZON_DAYS = _prediction_horizon_days()
 
+# The one organization allowed to run global operations (POST /model/refit).
+# Unset = nobody can; the endpoint fails closed rather than trusting every
+# customer's admin with a CPU-heavy, all-tenant side effect.
+PLATFORM_ADMIN_ORG_ID = os.getenv("PLATFORM_ADMIN_ORG_ID", "").strip().lower()
+
+# "production" turns off /docs, /redoc and /openapi.json (they publish the whole API surface).
+ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
+
+# Fixed-window request limits (Redis). Each is "N calls per WINDOW seconds".
+# login: N per (client IP + email); the IP ceiling covers one IP trying many emails.
+LOGIN_RATE_LIMIT = max(1, _int("LOGIN_RATE_LIMIT", "5"))
+LOGIN_IP_RATE_LIMIT = max(1, _int("LOGIN_IP_RATE_LIMIT", "20"))
+LOGIN_RATE_WINDOW_SECONDS = max(1, _int("LOGIN_RATE_WINDOW_SECONDS", "60"))
+REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
+REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))
+# refit: ONE global counter — it protects a shared, CPU-heavy resource.
+REFIT_RATE_LIMIT = max(1, _int("REFIT_RATE_LIMIT", "1"))
+REFIT_RATE_WINDOW_SECONDS = max(1, _int("REFIT_RATE_WINDOW_SECONDS", "600"))
+
 # Redis (plan-check cache, daily rate limiting) — auxiliary, no fail-loud like JWT_SECRET.
 REDIS_URL = os.getenv("REDIS_URL", "").strip() or "redis://localhost:6379/0"
 
