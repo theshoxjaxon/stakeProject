@@ -9,12 +9,23 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.api.deps import Principal, current_principal, get_current_plan, get_db
+from src import config
+from src.api.deps import (
+    Principal,
+    client_ip,
+    current_principal,
+    get_current_plan,
+    get_db,
+    get_redis,
+    login_ip_ceiling,
+    rate_limit,
+    register_limit,
+)
 from src.core.security import (
     RefreshTokenInvalidError,
     RefreshTokenReuseError,
@@ -72,7 +83,12 @@ def _issue_token_pair(db: Session, user: User, org: Organization) -> TokenPair:
     return TokenPair(access_token=access, refresh_token=raw_refresh)
 
 
-@router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenPair,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(register_limit)],
+)
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenPair:
     """Create an organization and its first (owner) user, and log them in."""
     existing = db.execute(
@@ -99,8 +115,22 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenPair:
     return pair
 
 
-@router.post("/login", response_model=TokenPair)
-def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenPair:
+@router.post(
+    "/login", response_model=TokenPair, dependencies=[Depends(login_ip_ceiling)]
+)
+def login(
+    body: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    redis_client=Depends(get_redis),
+) -> TokenPair:
+    # The per-IP ceiling already ran (dependency). This one is per (IP, email) and
+    # counts every attempt: the body isn't parsed when dependencies run.
+    rate_limit(
+        redis_client, "login", f"{client_ip(request)}|{body.email.lower()}",
+        config.LOGIN_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,
+    )  # fmt: skip
+
     user = db.execute(select(User).where(User.email == body.email)).scalar_one_or_none()
     if (
         user is None
