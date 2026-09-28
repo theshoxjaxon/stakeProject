@@ -12,6 +12,7 @@ from __future__ import annotations
 import secrets
 import uuid
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
@@ -41,7 +42,7 @@ class MemberOut(BaseModel):
 
 class InviteRequest(BaseModel):
     email: EmailStr
-    role: str = Field(default="member")
+    role: Literal["owner", "admin", "member"] = "member"
 
 
 class InviteResponse(BaseModel):
@@ -86,6 +87,12 @@ def invite_member(
     created inactive with a password nobody knows; a follow-up accept-invite
     flow (set-password token, emailed link) would activate it.
     """
+    # Nobody can mint a role above their own: only an owner can add an owner.
+    if body.role == "owner" and principal.role != "owner":
+        raise HTTPException(
+            status_code=403, detail={"error": "owner_role_requires_owner"}
+        )
+
     existing = db.execute(
         select(User).where(User.email == body.email)
     ).scalar_one_or_none()
