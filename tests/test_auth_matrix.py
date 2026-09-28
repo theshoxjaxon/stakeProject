@@ -1,0 +1,396 @@
+"""Auth matrix: every route x every caller, exact status codes.
+
+Callers (see conftest.CALLERS). Plan and role are separate axes:
+  anonymous     no credential
+  free/pro/premium  role=member in an org on that plan
+  admin         role=admin in a FREE-plan customer org
+  operator      role=admin in the platform operator's own org (premium)
+  key           valid sk_live_ key of a pro-plan org (role is forced to member)
+  key_revoked   sk_live_ key whose revoked_at is set
+  key_unknown   well-formed sk_live_ string that was never issued
+  jwt_expired   a real user's access token, expired an hour ago
+
+Status codes stay distinct: 401 who-are-you, 402 upgrade, 403 not allowed, 429 slow down.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+import redis as redis_lib
+
+REPO = Path(__file__).resolve().parents[1]
+
+ALL = [
+    "anonymous", "free", "pro", "premium", "admin", "operator",
+    "key", "key_revoked", "key_unknown", "jwt_expired",
+]  # fmt: skip
+BAD_CREDENTIAL = ["key_revoked", "key_unknown", "jwt_expired"]  # authed routes -> 401
+MEMBER_ROLE = ["free", "pro", "premium", "key"]  # role == member
+MANAGERS = ["admin", "operator"]  # may manage their org
+DENIED_ANON = ["anonymous", *BAD_CREDENTIAL]
+
+_COVERED: set[tuple[str, str]] = set()
+
+
+def _rows(method, template, expect, json=None, path=None):
+    """expect: {status: [callers]}; must cover every caller exactly once."""
+    covered = sorted(c for callers in expect.values() for c in callers)
+    assert covered == sorted(ALL), f"{method} {template}: matrix incomplete: {covered}"
+    _COVERED.add((method, template))
+    for status, callers in expect.items():
+        for caller in callers:
+            yield pytest.param(
+                method, path or template, json, caller, status,
+                id=f"{method} {template} as {caller}",
+            )  # fmt: skip
+
+
+def _authed(status):
+    """401 for anyone without a valid credential, `status` for everyone else."""
+    return {401: DENIED_ANON, status: [c for c in ALL if c not in DENIED_ANON]}
+
+
+_REVOKE = "/v1/org/api-keys/{key_id}/revoke"
+
+MATRIX = [
+    # --- probes and docs: public in development (docs are 404 in production, see below)
+    *_rows("GET", "/healthz", {200: ALL}),
+    *_rows("GET", "/readyz", {200: ALL}),
+    *_rows("GET", "/docs", {200: ALL}),
+    *_rows("GET", "/redoc", {200: ALL}),
+    *_rows("GET", "/openapi.json", {200: ALL}),
+    *_rows("GET", "/docs/oauth2-redirect", {200: ALL}),
+    # --- legacy routes: authenticated
+    *_rows("GET", "/tournaments/active", _authed(200)),
+    *_rows("GET", "/upcoming", _authed(200)),
+    *_rows("GET", "/history", _authed(200)),
+    # /predict is arbitrary-pair inference (no stored row to field-gate) so it is
+    # plan-gated: free-plan orgs get 402. Allowed callers reach the model, which is
+    # unfitted in tests -> 503; that proves every gate before it passed.
+    *_rows(
+        "POST", "/predict",
+        {401: DENIED_ANON, 402: ["free", "admin"], 503: ["pro", "premium", "operator", "key"]},
+        json={"home_team": "Arsenal", "away_team": "Chelsea"},
+    ),  # fmt: skip
+    # /model/refit: platform operator only. A customer's owner/admin is refused.
+    # operator passes the gates, then the empty test DB gives 422 (nothing to fit).
+    *_rows(
+        "POST", "/model/refit",
+        {401: DENIED_ANON, 403: ["free", "pro", "premium", "admin", "key"], 422: ["operator"]},
+    ),  # fmt: skip
+    # --- /v1/auth
+    *_rows(
+        "GET", "/v1/auth/me",
+        {401: DENIED_ANON, 403: ["key"], 200: ["free", "pro", "premium", "admin", "operator"]},
+    ),  # fmt: skip
+    # public: no credential is read, so even a bad one is ignored -> body validation 422
+    *_rows("POST", "/v1/auth/register", {422: ALL}, json={}),
+    *_rows("POST", "/v1/auth/login", {422: ALL}, json={}),
+    *_rows("POST", "/v1/auth/refresh", {422: ALL}, json={}),
+    *_rows("POST", "/v1/auth/logout", {422: ALL}, json={}),
+    # --- /v1/predictions: any authenticated plan; tiering is by FIELD
+    *_rows("GET", "/v1/predictions/today", _authed(200)),
+    *_rows("GET", "/v1/predictions/{prediction_id}", _authed(404), path="/v1/predictions/999999"),
+    # --- /v1/org: reads for any member, writes owner/admin only
+    *_rows("GET", "/v1/org/members", _authed(200)),
+    *_rows("GET", "/v1/org/api-keys", _authed(200)),
+    *_rows(
+        "POST", "/v1/org/members/invite",
+        {401: DENIED_ANON, 403: MEMBER_ROLE, 201: MANAGERS},
+        json={"email": "invitee@matrix.dev", "role": "member"},
+    ),  # fmt: skip
+    *_rows(
+        "POST", "/v1/org/api-keys",
+        {401: DENIED_ANON, 403: MEMBER_ROLE, 201: MANAGERS},
+        json={"scopes": []},
+    ),  # fmt: skip
+    *_rows(
+        "POST", _REVOKE,
+        {401: DENIED_ANON, 403: MEMBER_ROLE, 404: MANAGERS},
+        path=_REVOKE.format(key_id=uuid.UUID(int=1)),
+    ),  # fmt: skip
+]
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    # /tournaments/active would otherwise call the live Odds API.
+    monkeypatch.setattr("src.api.get_active_tournaments", lambda: [])
+
+
+@pytest.mark.parametrize("method,path,body,caller,expected", MATRIX)
+def test_auth_matrix(client, auth_headers, method, path, body, caller, expected):
+    resp = client.request(method, path, json=body, headers=auth_headers(caller))
+    assert resp.status_code == expected, resp.text
+
+
+# --- the matrix and the real route table must be the same set -------------------
+
+
+def _routes(app) -> set[tuple[str, str]]:
+    """Every (METHOD, path template) the app serves. This FastAPI wraps
+    included routers lazily, so unwrap them; the OpenAPI cross-check below fails
+    if the unwrapping ever silently misses routes."""
+
+    def walk(routes, prefix=""):
+        for r in routes:
+            if hasattr(r, "original_router"):
+                yield from walk(
+                    r.original_router.routes, prefix + r.include_context.prefix
+                )
+            else:
+                yield prefix + r.path, r
+
+    return {
+        (m, path)
+        for path, r in walk(app.routes)
+        for m in (getattr(r, "methods", None) or ())
+        if m not in ("HEAD", "OPTIONS")
+    }
+
+
+def test_every_route_has_an_auth_decision_in_the_matrix(client):
+    from src.api import app
+
+    served = _routes(app)
+    from_openapi = {
+        (m.upper(), p) for p, ms in app.openapi()["paths"].items() for m in ms
+    }
+    assert (
+        from_openapi <= served
+    ), f"route walker missed: {sorted(from_openapi - served)}"
+
+    assert (
+        served - _COVERED == set()
+    ), f"routes with no auth decision in MATRIX: {sorted(served - _COVERED)}"
+    assert (
+        _COVERED - served == set()
+    ), f"MATRIX rows for routes that no longer exist: {sorted(_COVERED - served)}"
+
+
+def _run_python(code: str, **env) -> str:
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", code],
+        cwd=REPO,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip().splitlines()[-1]
+
+
+def test_docs_are_404_in_production_but_the_rest_still_serves():
+    out = _run_python(
+        "from fastapi.testclient import TestClient; from src.api import app; c = TestClient(app);"
+        "print([c.get(p).status_code for p in "
+        "('/docs', '/redoc', '/openapi.json', '/docs/oauth2-redirect', '/healthz')])",
+        ENVIRONMENT="production",
+    )
+    assert out == "[404, 404, 404, 404, 200]"
+
+
+def test_rate_limits_are_env_configurable():
+    out = _run_python(
+        "import src.config as c; print(c.LOGIN_RATE_LIMIT, c.LOGIN_IP_RATE_LIMIT, "
+        "c.LOGIN_RATE_WINDOW_SECONDS, c.REGISTER_RATE_LIMIT, c.REGISTER_RATE_WINDOW_SECONDS, "
+        "c.REFIT_RATE_LIMIT, c.REFIT_RATE_WINDOW_SECONDS)",
+        LOGIN_RATE_LIMIT="7", LOGIN_IP_RATE_LIMIT="33", LOGIN_RATE_WINDOW_SECONDS="11",
+        REGISTER_RATE_LIMIT="2", REGISTER_RATE_WINDOW_SECONDS="99",
+        REFIT_RATE_LIMIT="4", REFIT_RATE_WINDOW_SECONDS="55",
+    )  # fmt: skip
+    assert out == "7 33 11 2 99 4 55"
+
+
+# --- privilege escalation and error hygiene ----------------------------------------
+
+
+def _invite(client, headers, role):
+    return client.post(
+        "/v1/org/members/invite",
+        json={"email": "boss@matrix.dev", "role": role},
+        headers=headers,
+    )
+
+
+def test_admin_cannot_invite_an_owner(client, auth_headers):
+    assert _invite(client, auth_headers("admin"), "owner").status_code == 403
+
+
+def test_owner_can_invite_an_owner(client, auth_headers):
+    assert _invite(client, auth_headers("owner"), "owner").status_code == 201
+
+
+def test_invite_rejects_unknown_role(client, auth_headers):
+    assert _invite(client, auth_headers("owner"), "superuser").status_code == 422
+
+
+class _RedisDown:
+    def pipeline(self, *a, **kw):
+        raise redis_lib.ConnectionError("connect to 10.0.4.17:6379 refused")
+
+    def ping(self):
+        raise redis_lib.ConnectionError("connect to 10.0.4.17:6379 refused")
+
+    def get(self, *a, **kw):
+        raise redis_lib.ConnectionError("connect to 10.0.4.17:6379 refused")
+
+
+def test_readyz_does_not_leak_exception_text(client):
+    from src.api import app
+    from src.api.deps import get_redis
+
+    app.dependency_overrides[get_redis] = lambda: _RedisDown()
+    resp = client.get("/readyz")
+
+    assert resp.status_code == 503
+    assert resp.json() == {"db": "ok", "redis": "error"}
+    assert "10.0.4.17" not in resp.text
+
+
+# --- rate limits: login, register, refit ---------------------------------------------
+
+EMAIL = "victim@matrix.dev"
+
+
+def _login(client, email=EMAIL):
+    return client.post(
+        "/v1/auth/login", json={"email": email, "password": "wrong-password"}
+    )
+
+
+def _register(client, n):
+    return client.post(
+        "/v1/auth/register",
+        json={
+            "org_name": "Acme",
+            "email": f"user{n}@matrix.dev",
+            "password": "correct-horse-1",
+        },
+    )
+
+
+def _assert_blocked(resp, window):
+    assert resp.status_code == 429
+    assert 1 <= int(resp.headers["Retry-After"]) <= window
+    assert resp.json()["detail"] == {"error": "too_many_requests"}
+
+
+def test_login_is_limited_per_ip_and_email(client):
+    codes = [_login(client).status_code for _ in range(5)]
+    assert codes == [401] * 5
+
+    _assert_blocked(_login(client), 60)
+    # A different email from the same IP is a different (ip, email) key: not blocked.
+    assert _login(client, "someone-else@matrix.dev").status_code == 401
+
+
+def test_login_per_ip_ceiling_stops_one_ip_trying_many_emails(client):
+    codes = [_login(client, f"target{i}@matrix.dev").status_code for i in range(20)]
+    assert (
+        codes == [401] * 20
+    )  # every (ip, email) key is fresh; the IP ceiling isn't hit yet
+
+    _assert_blocked(_login(client, "target-21@matrix.dev"), 60)
+
+
+def test_register_is_limited_per_ip(client):
+    assert [_register(client, i).status_code for i in range(3)] == [201] * 3
+
+    _assert_blocked(_register(client, 4), 3600)
+
+
+def test_refit_is_limited_by_one_global_counter(client, auth_headers):
+    op = auth_headers("operator")
+    assert (
+        client.post("/model/refit", headers=op).status_code == 422
+    )  # gates passed; DB empty
+
+    _assert_blocked(client.post("/model/refit", headers=op), 600)
+
+
+def test_callers_who_fail_auth_do_not_consume_the_refit_slot(client, auth_headers):
+    for headers in (
+        {},
+        auth_headers("admin"),
+        auth_headers("pro"),
+        auth_headers("key"),
+        auth_headers("jwt_expired"),
+    ):
+        for _ in range(3):
+            assert client.post("/model/refit", headers=headers).status_code in (
+                401,
+                403,
+            )
+
+    assert (
+        client.post("/model/refit", headers=auth_headers("operator")).status_code == 422
+    )
+
+
+@pytest.fixture()
+def one_second_windows(monkeypatch):
+    for name in ("LOGIN", "REGISTER", "REFIT"):
+        monkeypatch.setattr(f"src.config.{name}_RATE_LIMIT", 1)
+        monkeypatch.setattr(f"src.config.{name}_RATE_WINDOW_SECONDS", 1)
+
+
+def test_login_limit_resets_after_the_window(client, one_second_windows):
+    assert _login(client).status_code == 401
+    assert _login(client).status_code == 429
+    time.sleep(1.1)
+    assert _login(client).status_code == 401
+
+
+def test_register_limit_resets_after_the_window(client, one_second_windows):
+    assert _register(client, 1).status_code == 201
+    assert _register(client, 2).status_code == 429
+    time.sleep(1.1)
+    assert _register(client, 3).status_code == 201
+
+
+def test_refit_limit_resets_after_the_window(client, auth_headers, one_second_windows):
+    op = auth_headers("operator")
+    assert client.post("/model/refit", headers=op).status_code == 422
+    assert client.post("/model/refit", headers=op).status_code == 429
+    time.sleep(1.1)
+    assert client.post("/model/refit", headers=op).status_code == 422
+
+
+def test_auth_routes_fail_closed_when_redis_is_down(client, auth_headers, caplog):
+    from src.api import app
+    from src.api.deps import get_redis
+
+    op = auth_headers("operator")  # mint before Redis "goes down"
+    app.dependency_overrides[get_redis] = lambda: _RedisDown()
+
+    with caplog.at_level(logging.WARNING, logger="src.api.deps"):
+        responses = [
+            _login(client),
+            _register(client, 1),
+            client.post("/model/refit", headers=op),
+        ]
+
+    for resp in responses:
+        assert (
+            resp.status_code == 503
+        )  # not 200/401/500: no request slips past unlimited
+        assert int(resp.headers["Retry-After"]) >= 1
+        assert "10.0.4.17" not in resp.text
+    logged = caplog.text
+    assert "failing closed" in logged
+    # warnings name the scope only: never the email, password or body
+    assert (
+        EMAIL not in logged
+        and "wrong-password" not in logged
+        and "correct-horse" not in logged
+    )

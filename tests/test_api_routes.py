@@ -13,77 +13,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-import fakeredis
-import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.dialects.postgresql import CITEXT, JSONB
-from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session
 
-from src.api import app
-from src.api.deps import get_db, get_redis
 from src.core.security import generate_api_key, hash_password
-from src.models import ApiKey, Base, Match, Organization, Prediction, RefreshToken, User
-
-
-# In-memory SQLite can't render the Postgres-only CITEXT/JSONB types used by
-# User.email / ApiKey.scopes; these shims are test-only and never touch
-# production code.
-@compiles(CITEXT, "sqlite")
-def _compile_citext_sqlite(element, compiler, **kw):
-    return "VARCHAR"
-
-
-@compiles(JSONB, "sqlite")
-def _compile_jsonb_sqlite(element, compiler, **kw):
-    return "JSON"
-
-
-_TABLES = [
-    Organization.__table__,
-    User.__table__,
-    ApiKey.__table__,
-    RefreshToken.__table__,
-    Match.__table__,
-    Prediction.__table__,
-]
-
-
-@pytest.fixture()
-def client():
-    # StaticPool: all sessions must share the ONE underlying connection, or
-    # each new connection gets its own separate, empty :memory: database.
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine, tables=_TABLES)
-    TestSessionLocal = sessionmaker(bind=engine)
-
-    def _override_get_db():
-        session = TestSessionLocal()
-        try:
-            yield session
-        finally:
-            session.close()
-
-    fake_redis = fakeredis.FakeRedis(decode_responses=True)
-
-    app.dependency_overrides[get_db] = _override_get_db
-    app.dependency_overrides[get_redis] = lambda: fake_redis
-    try:
-        # Deliberately not `with TestClient(app) as c:` — that would run the
-        # real lifespan, which connects to the configured (real) Postgres to
-        # fit the GoalEngine. None of the /v1 routes or healthz/readyz touch
-        # app.state.goal_engine, so skipping lifespan is safe here.
-        c = TestClient(app)
-        c.test_sessionmaker = TestSessionLocal  # stash for setup helpers
-        yield c
-    finally:
-        app.dependency_overrides.clear()
+from src.models import ApiKey, Match, Organization, Prediction, User
 
 
 def _db(client) -> Session:
