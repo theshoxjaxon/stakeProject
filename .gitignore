@@ -8,3 +8,5 @@ data/sports_cache.json
 error.log
 *.backup
 *.save
+
+.DS_Store
