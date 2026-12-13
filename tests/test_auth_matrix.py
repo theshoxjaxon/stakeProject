@@ -244,6 +244,9 @@ class _RedisDown:
     def get(self, *a, **kw):
         raise redis_lib.ConnectionError("connect to 10.0.4.17:6379 refused")
 
+    def set(self, *a, **kw):
+        raise redis_lib.ConnectionError("connect to 10.0.4.17:6379 refused")
+
 
 def test_readyz_does_not_leak_exception_text(client):
     from src.api import app
@@ -388,9 +391,90 @@ def test_auth_routes_fail_closed_when_redis_is_down(client, auth_headers, caplog
         assert "10.0.4.17" not in resp.text
     logged = caplog.text
     assert "failing closed" in logged
-    # warnings name the scope only: never the email, password or body
+    assert "ConnectionError" in logged  # the cause is diagnosable...
+    assert "10.0.4.17" not in logged  # ...without echoing the server's message
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    # logs name the scope only: never the email, password or body
     assert (
         EMAIL not in logged
         and "wrong-password" not in logged
         and "correct-horse" not in logged
     )
+
+
+# --- Redis outage: the daily quota fails open, the plan falls back to the DB ---------
+
+
+class _FakeEngine:
+    """Looks fitted, so /predict can answer 200 instead of 503 'no fitted parameters'."""
+
+    teams = {"Arsenal": object()}
+
+    def predict_match(self, **kwargs):
+        import numpy as np
+
+        return np.full((6, 6), 1 / 36), 0.4, 0.3, 0.3, 0.5, 0.5
+
+
+_PREDICT_BODY = {"home_team": "Arsenal", "away_team": "Chelsea"}
+
+
+def test_daily_quota_fails_open_when_redis_is_down(client, auth_headers, caplog):
+    from src.api import app
+    from src.api.deps import get_redis
+
+    headers = auth_headers("pro")  # minted before Redis "goes down"
+    app.state.goal_engine = _FakeEngine()
+    app.dependency_overrides[get_redis] = lambda: _RedisDown()
+
+    with caplog.at_level(logging.WARNING, logger="src.api.deps"):
+        upcoming = client.get("/upcoming", headers=headers)
+        history = client.get("/history", headers=headers)
+        predict = client.post("/predict", json=_PREDICT_BODY, headers=headers)
+
+    assert [upcoming.status_code, history.status_code, predict.status_code] == [200] * 3
+    assert "X-RateLimit-Limit" not in upcoming.headers  # nothing was metered
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 3  # one per request, at error level
+    assert "allowing the request unmetered" in caplog.text
+    assert "ConnectionError" in caplog.text
+    assert "10.0.4.17" not in caplog.text
+
+
+def test_plan_lookup_falls_back_to_the_db_when_redis_is_down(
+    client, auth_headers, caplog
+):
+    from src.api import app
+    from src.api.deps import get_redis
+
+    pro, free = auth_headers("pro"), auth_headers("free")
+    app.dependency_overrides[get_redis] = lambda: _RedisDown()
+
+    with caplog.at_level(logging.WARNING, logger="src.api.deps"):
+        me = client.get("/v1/auth/me", headers=pro)  # plan lookup only, no quota
+        refused = client.post("/predict", json=_PREDICT_BODY, headers=free)
+
+    assert me.status_code == 200 and me.json()["plan"] == "pro"
+    # The DB says free: an outage neither upgrades the caller nor 500s the route.
+    assert refused.status_code == 402
+    assert "plan cache read failed (ConnectionError)" in caplog.text
+    assert "plan cache write failed (ConnectionError)" in caplog.text
+    assert "10.0.4.17" not in caplog.text
+
+
+def test_redis_client_has_socket_timeouts():
+    """Without them a hung Redis blocks forever and no failure policy ever runs."""
+    from src import config
+    from src.api.deps import _redis_client
+
+    kwargs = _redis_client.connection_pool.connection_kwargs
+    assert kwargs["socket_timeout"] == config.REDIS_SOCKET_TIMEOUT > 0
+    assert kwargs["socket_connect_timeout"] == config.REDIS_CONNECT_TIMEOUT > 0
+
+
+def test_redis_timeouts_are_env_configurable():
+    out = _run_python(
+        "import src.config as c; print(c.REDIS_SOCKET_TIMEOUT, c.REDIS_CONNECT_TIMEOUT)",
+        REDIS_SOCKET_TIMEOUT="0.5", REDIS_CONNECT_TIMEOUT="3",
+    )  # fmt: skip
+    assert out == "0.5 3.0"

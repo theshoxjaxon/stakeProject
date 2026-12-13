@@ -337,6 +337,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `XG_SYNC_ENABLED` | `false` | opt-in FBref xG scrape (slow) |
 | `XG_WEIGHT` / `XG_WINDOW` / `INJURY_WEIGHT` | 1.05 / 5 / 0.95 | advanced multipliers |
 | `SCORES_DAYS_FROM` | `3` | scores look-back (API max 3) |
+| `REDIS_SOCKET_TIMEOUT` / `REDIS_CONNECT_TIMEOUT` | 2 / 2 (seconds) | a hung Redis raises instead of blocking a worker |
 | `LOG_LEVEL` / `LOG_DIR` / `LOG_FILE` | INFO / data/logs / betting_engine.log | logging |
 | `DATABASE_URL` | `sqlite:///data/betting.db` | SQLite only |
 

@@ -72,8 +72,13 @@ REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600
 REFIT_RATE_LIMIT = max(1, _int("REFIT_RATE_LIMIT", "1"))
 REFIT_RATE_WINDOW_SECONDS = max(1, _int("REFIT_RATE_WINDOW_SECONDS", "600"))
 
-# Redis (plan-check cache, daily rate limiting) — auxiliary, no fail-loud like JWT_SECRET.
+# Redis: plan cache, daily quota, and the login/register/refit limiters. Startup
+# does not fail without it (unlike JWT_SECRET); at request time login, register and
+# refit fail closed (503) while the plan cache and daily quota degrade (DB read /
+# quota not enforced). The timeouts make "Redis is hung" raise instead of block.
 REDIS_URL = os.getenv("REDIS_URL", "").strip() or "redis://localhost:6379/0"
+REDIS_SOCKET_TIMEOUT = max(0.1, _float("REDIS_SOCKET_TIMEOUT", "2"))
+REDIS_CONNECT_TIMEOUT = max(0.1, _float("REDIS_CONNECT_TIMEOUT", "2"))
 
 # API (never commit real keys — use .env)
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()

@@ -58,7 +58,14 @@ def get_db():
         yield session
 
 
-_redis_client = redis_lib.from_url(REDIS_URL, decode_responses=True)
+# Timeouts matter: without them a hung (not refused) Redis blocks the worker
+# forever instead of raising RedisError, so no failure policy below ever runs.
+_redis_client = redis_lib.from_url(
+    REDIS_URL,
+    decode_responses=True,
+    socket_timeout=config.REDIS_SOCKET_TIMEOUT,
+    socket_connect_timeout=config.REDIS_CONNECT_TIMEOUT,
+)
 
 
 def get_redis() -> redis_lib.Redis:
@@ -173,8 +180,16 @@ def _effective_org_plan(db: Session, redis_client: redis_lib.Redis, org_id: str)
     org downgrades, and a still-valid access token could outlive that by up
     to its full 15-minute TTL.
     """
+    # The cache is an optimisation, never a dependency: a Redis failure on
+    # either side falls through to the DB read, which is the source of truth.
     cache_key = f"org_plan:{org_id}"
-    cached = redis_client.get(cache_key)
+    try:
+        cached = redis_client.get(cache_key)
+    except redis_lib.RedisError as exc:
+        logger.warning(
+            "plan cache read failed (%s); reading the DB", type(exc).__name__
+        )
+        cached = None
     if cached is not None:
         return cached
 
@@ -188,7 +203,12 @@ def _effective_org_plan(db: Session, redis_client: redis_lib.Redis, org_id: str)
         else:
             plan = org.plan
 
-    redis_client.set(cache_key, plan, ex=_PLAN_CACHE_TTL_SECONDS)
+    try:
+        redis_client.set(cache_key, plan, ex=_PLAN_CACHE_TTL_SECONDS)
+    except redis_lib.RedisError as exc:
+        logger.warning(
+            "plan cache write failed (%s); serving uncached", type(exc).__name__
+        )
     return plan
 
 
@@ -234,6 +254,29 @@ def require_plan(minimum: str):
 
 
 # ---------------------------------------------------------------------------
+# Fixed-window counter shared by every Redis limiter below.
+# ---------------------------------------------------------------------------
+
+
+def _fixed_window_hit(
+    redis_client: redis_lib.Redis, key: str, window: int
+) -> tuple[int, int]:
+    """Count one hit on `key`; returns (count_in_window, seconds_to_reset).
+
+    INCR + EXPIRE NX + TTL in one MULTI/EXEC round trip: atomic, and only the
+    call that creates the key starts its window (NX). Raises RedisError when
+    Redis is unavailable — each caller decides whether that fails open or closed.
+    NX needs Redis >= 7.0; on older servers it raises ResponseError (a RedisError).
+    """
+    pipe = redis_client.pipeline()
+    pipe.incr(key)
+    pipe.expire(key, window, nx=True)
+    pipe.ttl(key)
+    count, _, ttl = pipe.execute()
+    return count, ttl
+
+
+# ---------------------------------------------------------------------------
 # enforce_daily_rate_limit
 # ---------------------------------------------------------------------------
 
@@ -252,19 +295,27 @@ def enforce_daily_rate_limit(
     db: Session = Depends(get_db),
     redis_client: redis_lib.Redis = Depends(get_redis),
 ) -> Principal:
-    """429 once the org's plan-based daily request quota is exhausted."""
+    """429 once the org's plan-based daily request quota is exhausted.
+
+    Fails OPEN: the quota is a fairness/cost control, not a security boundary
+    (authentication already happened), so a Redis outage serves the request
+    unmetered rather than taking every data route down. Contrast rate_limit(),
+    which guards login/register/refit and fails closed.
+    """
     plan = _effective_org_plan(db, redis_client, principal.org_id)
     limit = _DAILY_RATE_LIMITS.get(plan, _DAILY_RATE_LIMITS["free"])
 
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
     key = f"rl:{principal.org_id}:{day}"
 
-    # INCR + conditional EXPIRE in one round trip: atomic, and idempotent
-    # (NX means only the request that creates the key sets its TTL).
-    pipe = redis_client.pipeline()
-    pipe.incr(key)
-    pipe.expire(key, _RATE_LIMIT_KEY_TTL_SECONDS, nx=True)
-    count, _ = pipe.execute()
+    try:
+        count, _ = _fixed_window_hit(redis_client, key, _RATE_LIMIT_KEY_TTL_SECONDS)
+    except redis_lib.RedisError as exc:
+        logger.error(
+            "daily quota unavailable (%s); allowing the request unmetered",
+            type(exc).__name__,
+        )
+        return principal
 
     if count > limit:
         raise HTTPException(
@@ -287,9 +338,10 @@ def enforce_daily_rate_limit(
 # shared resource (refit). enforce_daily_rate_limit is per-org-per-day and
 # needs a resolved principal, so it can't cover these.
 #
-# ONE limiter: a fixed window in Redis (INCR + EXPIRE NX). Limits come from
-# src.config (env-configurable) and are read at call time. Every dependency
-# takes Depends(get_redis), so tests swap the client like everywhere else.
+# rate_limit() is the helper for these principal-less limits; both it and the
+# daily quota count with _fixed_window_hit. Limits come from src.config
+# (env-configurable) and are read at call time. Every dependency takes
+# Depends(get_redis), so tests swap the client like everywhere else.
 # ---------------------------------------------------------------------------
 
 
@@ -305,23 +357,23 @@ def rate_limit(
     """Allow `limit` calls per `window` seconds for (scope, identity); else 429.
 
     Fails CLOSED: if Redis is unavailable the request is refused with 503 rather
-    than served unlimited. The warning names the scope only — never the identity
-    (IP/email) or anything from the request body.
+    than served unlimited. The error log names the scope and exception type
+    only — never the identity (IP/email) or anything from the request body.
     """
     key = f"rlim:{scope}:{identity}"
     try:
-        pipe = redis_client.pipeline()
-        pipe.incr(key)
-        pipe.expire(key, window, nx=True)  # the window starts at the first call
-        pipe.ttl(key)
-        count, _, ttl = pipe.execute()
-    except redis_lib.RedisError:
-        logger.warning("rate limiter unavailable for scope=%s; failing closed", scope)
+        count, ttl = _fixed_window_hit(redis_client, key, window)
+    except redis_lib.RedisError as exc:
+        logger.error(
+            "rate limiter unavailable for scope=%s (%s); failing closed",
+            scope,
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=503,
             detail={"error": "rate_limiter_unavailable"},
             headers={"Retry-After": "5"},
-        ) from None
+        ) from exc
     if count > limit:
         raise HTTPException(
             status_code=429,
