@@ -142,7 +142,9 @@ def generate_api_key() -> tuple[str, str]:
 
 
 def _as_utc(dt: datetime) -> datetime:
-    """Normalize a datetime to aware UTC (SQLite round-trips tz-aware columns as naive)."""
+    """Normalize a datetime to aware UTC. Defensive: a naive value (e.g. from the
+    SQLite test DB) is read as UTC; Postgres timestamptz columns already come back aware.
+    """
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 

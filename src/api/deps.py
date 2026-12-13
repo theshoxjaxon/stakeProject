@@ -129,8 +129,9 @@ def _resolve_api_key_principal(db: Session, raw_key: str) -> Principal:
     api_key.last_used_at = datetime.now(timezone.utc)
     db.flush()
 
-    # API keys have no user and no role hierarchy of their own — authorized
-    # purely by scopes, so they get the least-privileged role by default.
+    # API keys have no user and no role hierarchy of their own, so they get the
+    # least-privileged role. `scopes` is carried on the Principal but NOT enforced
+    # anywhere yet: do not treat it as access control.
     return Principal(
         user_id=None,
         org_id=str(api_key.org_id),
@@ -213,7 +214,8 @@ def _effective_org_plan(db: Session, redis_client: redis_lib.Redis, org_id: str)
 
 
 def _as_utc(dt: datetime) -> datetime:
-    """Normalize to aware UTC (SQLite round-trips tz-aware columns as naive)."""
+    """Normalize to aware UTC. Defensive: a naive datetime (e.g. from the SQLite test
+    DB) is read as UTC; Postgres timestamptz columns already come back aware."""
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
@@ -406,8 +408,9 @@ def rate_limit(
 def login_ip_ceiling(
     request: Request, redis_client: redis_lib.Redis = Depends(get_redis)
 ) -> None:
-    """One IP trying many emails. (The per-IP+email limit runs in the handler:
-    the body isn't parsed when dependencies run.)"""
+    """One IP trying many emails. (The per-IP+email limit runs in the handler: the
+    typed body is validated after dependencies run, so no dependency can read
+    body.email.)"""
     rate_limit(
         redis_client, "login-ip", client_ip(request),
         config.LOGIN_IP_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,

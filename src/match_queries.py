@@ -24,7 +24,8 @@ def matches_for_prediction(horizon_days: int | None = None) -> Select[tuple[Matc
     Matches that have not started yet: kickoff strictly after now.
 
     ``horizon_days`` (when set) adds an upper bound: kickoff on or before
-    now + horizon. When ``None``, only the lower bound (future-only) applies.
+    now + horizon. ``None`` falls back to ``PREDICTION_HORIZON_DAYS`` from the
+    environment; only when that is unset too does just the lower bound apply.
     """
     from src.config import PREDICTION_HORIZON_DAYS
 
@@ -83,7 +84,7 @@ def get_bet_history(
     """
     DB-side sorted selection of predictions for the Trading Terminal history view.
 
-    Sorting is fully delegated to SQLite via ``order_by`` — no Python-side
+    Sorting is fully delegated to the database via ``order_by`` — no Python-side
     re-sorting required in the UI layer.
 
     Parameters

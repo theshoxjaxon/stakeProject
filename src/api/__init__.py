@@ -95,7 +95,7 @@ async def lifespan(app: FastAPI):
 
     app.state.goal_engine = goal_engine
     yield
-    # SQLite needs no explicit teardown.
+    # No explicit teardown: the engine is pooled in src/api/deps.py.
 
 
 # ---------------------------------------------------------------------------

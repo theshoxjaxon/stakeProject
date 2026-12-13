@@ -125,7 +125,8 @@ def login(
     redis_client=Depends(get_redis),
 ) -> TokenPair:
     # The per-IP ceiling already ran (dependency). This one is per (IP, email) and
-    # counts every attempt: the body isn't parsed when dependencies run.
+    # counts every attempt. It lives here, not in a dependency, because the typed
+    # body is validated after dependencies run, so a dependency can't read the email.
     rate_limit(
         redis_client, "login", f"{client_ip(request)}|{body.email.lower()}",
         config.LOGIN_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,

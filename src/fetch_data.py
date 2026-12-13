@@ -383,7 +383,7 @@ def fetch_historical_scores(sport_keys: list[str] | None = None) -> dict[str, in
 
 def run_update_cycle(sport_keys: list[str] | None = None) -> dict[str, int]:
     """
-    Run a single update cycle: fetch odds and persist to SQLite for the given
+    Run a single update cycle: fetch odds and persist to the database for the given
     sports — defaults to the configured leagues plus any tournament currently
     in season (see src.tournaments). Handles duplicates by checking match_id
     before inserting matches.

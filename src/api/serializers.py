@@ -1,7 +1,8 @@
-"""Tier-gated prediction serialization — the ONLY place plan logic lives.
+"""Tier-gated prediction serialization — the ONLY place field-level tier gating lives.
 
 serialize_prediction(prediction, plan) is a pure function: every plan check
 for what a caller sees lives here, never scattered through the routers.
+(Endpoint-level plan gating — require_plan, daily quotas — is in src/api/deps.py.)
 Callers just call ``serialize_prediction(p, plan)`` and ship the result.
 
 Tiers are additive — pro is free plus more, premium is pro plus more:
