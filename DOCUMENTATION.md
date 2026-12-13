@@ -289,17 +289,26 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | liveness + number of fitted teams |
+| GET | `/healthz` | liveness probe (process is up; checks nothing else) |
+| GET | `/readyz` | readiness probe (DB + Redis reachable; 503 otherwise) |
 | GET | `/tournaments/active` | in-season tournaments (for frontend tabs) |
 | GET | `/upcoming?horizon_days=7` | future fixtures incl. `sport_key` |
-| GET | `/history?sort_by=pnl&sort_dir=desc&settled_only=true` | settled predictions, DB-side sorting |
-| POST | `/predict` `{home_team, away_team, kickoff?}` | on-demand Dixon-Coles prediction, full score matrix |
-| POST | `/model/refit` | re-fit the engine without restarting |
+| GET | `/history?sort_dir=desc&settled_only=true&limit=100&offset=0` | predictions, paginated, newest kickoff first; `limit` 1–500, `offset` ≥ 0 |
+| POST | `/predict` `{home_team, away_team, kickoff?}` | on-demand Dixon-Coles prediction, full score matrix (pro plan) |
+| POST | `/model/refit` | re-fit the engine without restarting (platform operator only) |
 | GET | `/v1/admin/debug/client-ip` | what the rate limiters key on for this request (platform operator only; delete once verified) |
 
+`/history` has no `sort_by`: it is always ordered by kickoff, then id, so pages
+never repeat or skip rows. Sending `sort_by` returns **422** (ordering by profit
+or result would leak a hidden order). Every plan gets the score, the actual
+result (`H`/`D`/`A`), the model's predicted outcome, its probability and
+`prediction_correct`; `was_win` and `profit` are premium-only. Free callers see
+the predicted outcome and probability only once the 24h probability delay is over.
+`/health` was removed — use `/healthz`.
+
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
-requests; `/model/refit` refreshes it after new data lands. CORS defaults
-cover common local dev ports; override with `CORS_ORIGINS`.
+requests; `/model/refit` refreshes it after new data lands. CORS allows exactly
+one origin, `DASHBOARD_ORIGIN`.
 
 ### Deploying on Render
 
@@ -387,9 +396,9 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `XG_SYNC_ENABLED` | `false` | opt-in FBref xG scrape (slow) |
 | `XG_WEIGHT` / `XG_WINDOW` / `INJURY_WEIGHT` | 1.05 / 5 / 0.95 | advanced multipliers |
 | `SCORES_DAYS_FROM` | `3` | scores look-back (API max 3) |
-| `REDIS_SOCKET_TIMEOUT` / `REDIS_CONNECT_TIMEOUT` | 2 / 2 (seconds) | a hung Redis raises instead of blocking a worker |
 | `ENVIRONMENT` | `production` | `/docs`, `/redoc`, `/openapi.json` are served only for `development`, `dev`, `local`, `test`; anything else (including unset) hides them |
 | `TRUSTED_PROXY_HOPS` | `1` | proxies that append to `X-Forwarded-For`; the client is that many entries from the right. `0` ignores the header. Verify on deploy (see §7) |
+| `REDIS_SOCKET_TIMEOUT` / `REDIS_CONNECT_TIMEOUT` | 2 / 2 (seconds) | a hung Redis raises instead of blocking a worker |
 | `LOG_LEVEL` / `LOG_DIR` / `LOG_FILE` | INFO / data/logs / betting_engine.log | logging |
 | `DATABASE_URL` | `sqlite:///data/betting.db` | SQLite only |
 
