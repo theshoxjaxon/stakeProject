@@ -28,6 +28,7 @@ from src.fetch_data import run_update_cycle
 from src.logger import get_logger
 from src.match_queries import matches_for_prediction
 from src.models import Match, Odds, Prediction
+from src.numeric import py_float
 from src.poisson_model import GoalEngine
 from src.tournaments import sport_title
 from src.value_detector import ValueQuant
@@ -154,24 +155,25 @@ def _upsert_prediction(
         .limit(1)
     ).scalar_one_or_none()
 
+    # Plain floats only: numpy scalars can't be written through psycopg2 (src/numeric.py).
     values = dict(
         kickoff=match.date,
         league=match.sport_key,
-        home_prob=probs["H"],
-        draw_prob=probs["D"],
-        away_prob=probs["A"],
-        market_home=market["H"],
-        market_draw=market["D"],
-        market_away=market["A"],
-        fair_home=fair_probs["H"],
-        fair_draw=fair_probs["D"],
-        fair_away=fair_probs["A"],
-        edge_home=edges["H"],
-        edge_draw=edges["D"],
-        edge_away=edges["A"],
+        home_prob=py_float(probs["H"]),
+        draw_prob=py_float(probs["D"]),
+        away_prob=py_float(probs["A"]),
+        market_home=py_float(market["H"]),
+        market_draw=py_float(market["D"]),
+        market_away=py_float(market["A"]),
+        fair_home=py_float(fair_probs["H"]),
+        fair_draw=py_float(fair_probs["D"]),
+        fair_away=py_float(fair_probs["A"]),
+        edge_home=py_float(edges["H"]),
+        edge_draw=py_float(edges["D"]),
+        edge_away=py_float(edges["A"]),
         recommended_selection=recommended_side,
-        recommended_stake_percent=stake_percent,
-        edge_used=edges.get(recommended_side) if recommended_side else None,
+        recommended_stake_percent=py_float(stake_percent),
+        edge_used=py_float(edges.get(recommended_side)) if recommended_side else None,
     )
 
     if existing is not None:

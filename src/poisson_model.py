@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError
 
 from src.models import Match, TeamRating
+from src.numeric import py_float
 
 # Use the project's logger
 logger = logging.getLogger(__name__)
@@ -155,8 +156,10 @@ class GoalEngine:
                 rating = TeamRating(team_name=team_name)
                 session.add(rating)
             
-            rating.attack_strength = self.attack_params.get(team_name)
-            rating.defense_strength = self.defence_params.get(team_name)
+            # The optimiser hands back numpy scalars; psycopg2 can't store those
+            # (see src/numeric.py), so write plain floats.
+            rating.attack_strength = py_float(self.attack_params.get(team_name))
+            rating.defense_strength = py_float(self.defence_params.get(team_name))
         
         session.commit()
         logger.info("Model parameters saved successfully.")
