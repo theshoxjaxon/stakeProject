@@ -86,6 +86,11 @@ MATRIX = [
         "POST", "/model/refit",
         {401: DENIED_ANON, 403: ["free", "pro", "premium", "admin", "key"], 422: ["operator"]},
     ),  # fmt: skip
+    # /v1/admin: platform operator only, same gate as /model/refit.
+    *_rows(
+        "GET", "/v1/admin/debug/client-ip",
+        {401: DENIED_ANON, 403: ["free", "pro", "premium", "admin", "key"], 200: ["operator"]},
+    ),  # fmt: skip
     # --- /v1/auth
     *_rows(
         "GET", "/v1/auth/me",
@@ -522,3 +527,103 @@ def test_redis_timeouts_are_env_configurable():
         REDIS_SOCKET_TIMEOUT="0.5", REDIS_CONNECT_TIMEOUT="3",
     )  # fmt: skip
     assert out == "0.5 3.0"
+
+
+# --- client IP: behind a proxy, only the entry our own proxy appended is trusted -------
+
+_PEER = "10.0.0.9"
+
+
+def _request(forwarded_for=None, peer=_PEER):
+    from starlette.requests import Request
+
+    headers = (
+        [(b"x-forwarded-for", forwarded_for.encode())]
+        if forwarded_for is not None
+        else []
+    )
+    return Request({"type": "http", "headers": headers, "client": (peer, 1234)})
+
+
+@pytest.mark.parametrize(
+    "forwarded_for,hops,expected",
+    [
+        ("203.0.113.7", 1, "203.0.113.7"),
+        ("6.6.6.6, 203.0.113.7", 1, "203.0.113.7"),  # forged leftmost is never read
+        ("6.6.6.6, 203.0.113.7, 198.51.100.1", 2, "203.0.113.7"),
+        (" 6.6.6.6 ,  203.0.113.7 ", 1, "203.0.113.7"),  # whitespace
+        ("6.6.6.6", 2, _PEER),  # fewer entries than hops: not via our chain -> peer
+        (None, 1, _PEER),  # no header
+        ("", 1, _PEER),
+        ("6.6.6.6, 203.0.113.7", 0, _PEER),  # 0 hops: header ignored entirely
+    ],
+)  # fmt: skip
+def test_client_ip_is_the_entry_n_hops_from_the_right(
+    monkeypatch, forwarded_for, hops, expected
+):
+    from src.api.deps import client_ip
+
+    monkeypatch.setattr("src.config.TRUSTED_PROXY_HOPS", hops)
+    assert client_ip(_request(forwarded_for)) == expected
+
+
+def test_client_ip_is_bounded_because_it_becomes_part_of_a_redis_key(monkeypatch):
+    from src.api.deps import client_ip
+
+    monkeypatch.setattr("src.config.TRUSTED_PROXY_HOPS", 1)
+    assert len(client_ip(_request("x" * 500))) == 64
+
+
+def _login_via(client, forwarded_for):
+    return client.post(
+        "/v1/auth/login",
+        json={"email": EMAIL, "password": "wrong-password"},
+        headers={"X-Forwarded-For": forwarded_for},
+    )
+
+
+def test_different_client_ips_get_separate_login_buckets(client):
+    assert [_login_via(client, "203.0.113.7").status_code for _ in range(5)] == [
+        401
+    ] * 5
+    _assert_blocked(_login_via(client, "203.0.113.7"), 60)
+    # Another client behind the same proxy has its own bucket.
+    assert _login_via(client, "203.0.113.8").status_code == 401
+
+
+def test_a_spoofed_leftmost_forwarded_for_does_not_change_the_bucket(client):
+    """The attacker rotates the forgeable left side; our proxy's entry stays constant."""
+    codes = [
+        _login_via(client, f"198.51.100.{i}, 203.0.113.7").status_code for i in range(6)
+    ]
+
+    assert codes == [401] * 5 + [429]
+
+
+def test_debug_client_ip_reports_hops_and_the_chosen_address_only(client, auth_headers):
+    headers = {
+        **auth_headers("operator"),
+        "X-Forwarded-For": "1.2.3.4, 9.9.9.9",
+        "X-Internal-Secret": "must-not-be-echoed",
+    }
+
+    resp = client.get("/v1/admin/debug/client-ip", headers=headers)
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "x_forwarded_for_hops": 2,
+        "trusted_proxy_hops": 1,
+        "client_ip": "9.9.9.9",
+    }
+    assert "must-not-be-echoed" not in resp.text
+
+
+# --- trailing slashes: 404, never a redirect to a possibly-http Location -----------------
+
+
+@pytest.mark.parametrize("path", ["/history/", "/upcoming/", "/v1/predictions/today/"])
+def test_trailing_slash_is_404_not_a_redirect(client, auth_headers, path):
+    resp = client.get(path, headers=auth_headers("free"), follow_redirects=False)
+
+    assert resp.status_code == 404
+    assert "location" not in resp.headers

@@ -16,6 +16,7 @@ os.environ["ODDS_API_KEY"] = ""
 os.environ.update(
     {
         "ENVIRONMENT": "development",
+        "TRUSTED_PROXY_HOPS": "1",
         "PLATFORM_ADMIN_ORG_ID": "",
         "LOGIN_RATE_LIMIT": "5",
         "LOGIN_IP_RATE_LIMIT": "20",

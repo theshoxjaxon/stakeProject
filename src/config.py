@@ -65,6 +65,12 @@ _DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").strip().lower()
 DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 
+# Proxies in front of the app that each APPEND to X-Forwarded-For. The client
+# is the entry that many hops from the RIGHT (the left side is client-forgeable).
+# 0 = no proxy: ignore the header and use the socket peer. Render: 1 — VERIFY ON
+# DEPLOY with GET /v1/admin/debug/client-ip (see DOCUMENTATION.md).
+TRUSTED_PROXY_HOPS = max(0, _int("TRUSTED_PROXY_HOPS", "1"))
+
 # Fixed-window request limits (Redis). Each is "N calls per WINDOW seconds".
 # login: N per (client IP + email); the IP ceiling covers one IP trying many emails.
 LOGIN_RATE_LIMIT = max(1, _int("LOGIN_RATE_LIMIT", "5"))

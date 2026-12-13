@@ -345,10 +345,31 @@ def enforce_daily_rate_limit(
 # ---------------------------------------------------------------------------
 
 
+def forwarded_chain(request: Request) -> list[str]:
+    """The X-Forwarded-For entries, left (claimed origin) to right (last proxy)."""
+    raw = request.headers.get("x-forwarded-for", "")
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 def client_ip(request: Request) -> str:
-    # ponytail: behind a reverse proxy this is the proxy's address unless uvicorn
-    # runs with --proxy-headers --forwarded-allow-ips=<proxy ip>; set both at deploy.
-    return request.client.host if request.client else "unknown"
+    """The caller's address, for rate limiting.
+
+    Each trusted proxy APPENDS the address it received the request from, so the
+    entry `TRUSTED_PROXY_HOPS` from the RIGHT is the one our own proxy chain
+    vouches for. Anything to its left is client-supplied and spoofable, so it
+    is never read. Run uvicorn with --no-proxy-headers: with
+    --forwarded-allow-ips='*' it would instead pick the LEFTMOST (forgeable)
+    entry and overwrite request.client before this function sees the header.
+
+    With 0 hops (no proxy), or fewer entries than hops (the request did not
+    arrive through the proxy chain we expect), fall back to the socket peer.
+    """
+    peer = request.client.host if request.client else "unknown"
+    hops = config.TRUSTED_PROXY_HOPS
+    chain = forwarded_chain(request)
+    if hops == 0 or len(chain) < hops:
+        return peer
+    return chain[-hops][:64]  # bounded: this string becomes part of a Redis key
 
 
 def rate_limit(

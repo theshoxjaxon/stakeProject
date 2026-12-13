@@ -295,10 +295,58 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 | GET | `/history?sort_by=pnl&sort_dir=desc&settled_only=true` | settled predictions, DB-side sorting |
 | POST | `/predict` `{home_team, away_team, kickoff?}` | on-demand Dixon-Coles prediction, full score matrix |
 | POST | `/model/refit` | re-fit the engine without restarting |
+| GET | `/v1/admin/debug/client-ip` | what the rate limiters key on for this request (platform operator only; delete once verified) |
 
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
 requests; `/model/refit` refreshes it after new data lands. CORS defaults
 cover common local dev ports; override with `CORS_ORIGINS`.
+
+### Deploying on Render
+
+Start command (Render injects `$PORT`):
+
+```
+uvicorn src.api:app --host 0.0.0.0 --port $PORT --no-proxy-headers
+```
+
+Run `alembic upgrade head` as the pre-deploy step; the app does not migrate. Set
+`ENVIRONMENT=production` explicitly (it is also the default), `JWT_SECRET`,
+`DASHBOARD_ORIGIN`, `REDIS_URL` and `PLATFORM_ADMIN_ORG_ID`.
+
+**Why `--no-proxy-headers`.** Behind a proxy, `request.client` is the proxy's
+address, so the login/register limiters would share ONE bucket for every user.
+uvicorn's `--proxy-headers --forwarded-allow-ips='*'` is not the fix: with `*` it
+takes the **leftmost** `X-Forwarded-For` entry, which the client controls, so
+anyone could rotate it to dodge the limits. Instead `client_ip()` reads
+`X-Forwarded-For` itself and takes the entry `TRUSTED_PROXY_HOPS` from the
+**right** (each trusted proxy appends the address it saw). With
+`--no-proxy-headers`, uvicorn also stops rewriting the request scheme from
+`X-Forwarded-Proto`. Nothing in this API builds an absolute URL from the request
+today; anything that ever does (an OAuth `redirect_uri`, an emailed link) must use
+a configured public URL, never `request.url`.
+
+**Verify `TRUSTED_PROXY_HOPS` after the first deploy** (default `1`; not yet
+verified against Render). As the platform operator, send a spoofed header:
+
+```
+curl -s -H "Authorization: Bearer $OPERATOR_ACCESS_TOKEN" \
+     -H "X-Forwarded-For: 1.2.3.4" \
+     https://<service>.onrender.com/v1/admin/debug/client-ip
+```
+
+Read `client_ip` in the response:
+
+- **Your real public address:** correct, keep the value.
+- **An address that is not yours and would be the same for any caller** (a
+  platform or CDN edge): one more proxy appends after yours. Raise
+  `TRUSTED_PROXY_HOPS` by one and call again.
+- **`1.2.3.4`, the value you spoofed:** nothing was appended after it, so the
+  platform does not record the caller in `X-Forwarded-For`. Stop: there is no
+  trustworthy entry to read, and the limiters need a different source of the
+  client address.
+
+`x_forwarded_for_hops` is how many entries arrived. Once the value is verified,
+delete `src/api/routers/admin.py` and its mount in `src/api/__init__.py`.
 
 ---
 
@@ -341,6 +389,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `SCORES_DAYS_FROM` | `3` | scores look-back (API max 3) |
 | `REDIS_SOCKET_TIMEOUT` / `REDIS_CONNECT_TIMEOUT` | 2 / 2 (seconds) | a hung Redis raises instead of blocking a worker |
 | `ENVIRONMENT` | `production` | `/docs`, `/redoc`, `/openapi.json` are served only for `development`, `dev`, `local`, `test`; anything else (including unset) hides them |
+| `TRUSTED_PROXY_HOPS` | `1` | proxies that append to `X-Forwarded-For`; the client is that many entries from the right. `0` ignores the header. Verify on deploy (see §7) |
 | `LOG_LEVEL` / `LOG_DIR` / `LOG_FILE` | INFO / data/logs / betting_engine.log | logging |
 | `DATABASE_URL` | `sqlite:///data/betting.db` | SQLite only |
 

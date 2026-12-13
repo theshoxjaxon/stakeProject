@@ -26,6 +26,7 @@ from src.api.deps import (
     require_plan,
     require_platform_admin,
 )
+from src.api.routers import admin as admin_router
 from src.api.routers import auth as auth_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
@@ -117,6 +118,9 @@ app = FastAPI(
         "Exposes prediction probabilities, bet history, and system controls."
     ),
     lifespan=lifespan,
+    # No /path <-> /path/ redirects: the Location is built from the request scheme,
+    # and with --no-proxy-headers behind a TLS-terminating proxy that is "http".
+    redirect_slashes=False,
     **_docs,
 )
 
@@ -131,6 +135,7 @@ app.add_middleware(
 app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
 app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
 app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
+app.include_router(admin_router.router, prefix="/v1/admin", tags=["Admin"])
 
 # DB dependency: get_db / db_engine live in src.api.deps (imported above) so
 # that module stays the single owner of the pooled engine — deps never
