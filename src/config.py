@@ -58,8 +58,12 @@ PREDICTION_HORIZON_DAYS = _prediction_horizon_days()
 # customer's admin with a CPU-heavy, all-tenant side effect.
 PLATFORM_ADMIN_ORG_ID = os.getenv("PLATFORM_ADMIN_ORG_ID", "").strip().lower()
 
-# "production" turns off /docs, /redoc and /openapi.json (they publish the whole API surface).
-ENVIRONMENT = os.getenv("ENVIRONMENT", "development").strip().lower()
+# /docs, /redoc and /openapi.json publish the whole API surface, so they are
+# served ONLY for a recognised dev value. Unset, "prod", a typo, anything else
+# counts as production: a forgotten variable must never expose the docs.
+_DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
+ENVIRONMENT = os.getenv("ENVIRONMENT", "production").strip().lower()
+DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 
 # Fixed-window request limits (Redis). Each is "N calls per WINDOW seconds".
 # login: N per (client IP + email); the IP ceiling covers one IP trying many emails.

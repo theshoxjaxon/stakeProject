@@ -177,10 +177,22 @@ def test_every_route_has_an_auth_decision_in_the_matrix(client):
 
 
 def _run_python(code: str, **env) -> str:
+    """Run `code` in a fresh interpreter. env value None = make sure it is UNSET.
+
+    load_dotenv is stubbed first: otherwise a developer's real .env could supply
+    a value for a variable the test deliberately left unset.
+    """
+    child_env = {**os.environ, **{k: v for k, v in env.items() if v is not None}}
+    for name, value in env.items():
+        if value is None:
+            child_env.pop(name, None)
     result = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", code],
+        [
+            sys.executable, "-W", "ignore", "-c",
+            "import dotenv; dotenv.load_dotenv = lambda *a, **k: False; " + code,
+        ],  # fmt: skip
         cwd=REPO,
-        env={**os.environ, **env},
+        env=child_env,
         capture_output=True,
         text=True,
         timeout=60,
@@ -197,6 +209,38 @@ def test_docs_are_404_in_production_but_the_rest_still_serves():
         ENVIRONMENT="production",
     )
     assert out == "[404, 404, 404, 404, 200]"
+
+
+_DOCS_PROBE = (
+    "from fastapi.testclient import TestClient; from src.api import app; c = TestClient(app);"
+    "print([c.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json')])"
+)
+
+
+@pytest.mark.parametrize("environment", [None, "prod"], ids=["unset", "prod"])
+def test_docs_are_hidden_when_environment_is_unset_or_not_a_dev_value(environment):
+    """The default is production: a forgotten or mistyped variable must not expose /docs."""
+    assert _run_python(_DOCS_PROBE, ENVIRONMENT=environment) == "[404, 404, 404]"
+
+
+def test_docs_are_served_in_development():
+    assert _run_python(_DOCS_PROBE, ENVIRONMENT="development") == "[200, 200, 200]"
+
+
+@pytest.mark.parametrize(
+    "environment,docs",
+    [
+        (None, False), ("", False), ("prod", False), ("production", False),
+        ("live", False), ("staging", False), ("production-eu", False),
+        ("development", True), ("dev", True), ("local", True), ("test", True),
+        (" DEV ", True),  # trimmed and case-insensitive
+    ],
+)  # fmt: skip
+def test_only_the_allowlisted_environments_enable_docs(environment, docs):
+    out = _run_python(
+        "import src.config as c; print(c.DOCS_ENABLED)", ENVIRONMENT=environment
+    )
+    assert out == str(docs)
 
 
 def test_rate_limits_are_env_configurable():

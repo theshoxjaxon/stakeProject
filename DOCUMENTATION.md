@@ -282,8 +282,10 @@ Design rules (enforced in `main.py`):
 
 ## 7. Web API (FastAPI)
 
-Start: `venv/bin/python -m uvicorn src.api:app --reload` → docs at
-`http://127.0.0.1:8000/docs`.
+Start: `ENVIRONMENT=development venv/bin/python -m uvicorn src.api:app --reload` →
+docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
+`/openapi.json`) are served **only** when `ENVIRONMENT` is `development`, `dev`,
+`local` or `test`; unset, `prod`, or any other value hides them.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -338,6 +340,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `XG_WEIGHT` / `XG_WINDOW` / `INJURY_WEIGHT` | 1.05 / 5 / 0.95 | advanced multipliers |
 | `SCORES_DAYS_FROM` | `3` | scores look-back (API max 3) |
 | `REDIS_SOCKET_TIMEOUT` / `REDIS_CONNECT_TIMEOUT` | 2 / 2 (seconds) | a hung Redis raises instead of blocking a worker |
+| `ENVIRONMENT` | `production` | `/docs`, `/redoc`, `/openapi.json` are served only for `development`, `dev`, `local`, `test`; anything else (including unset) hides them |
 | `LOG_LEVEL` / `LOG_DIR` / `LOG_FILE` | INFO / data/logs / betting_engine.log | logging |
 | `DATABASE_URL` | `sqlite:///data/betting.db` | SQLite only |
 

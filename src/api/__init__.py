@@ -30,7 +30,7 @@ from src.api.routers import auth as auth_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
 from src.api.serializers import MODEL_VERSION, serialize_prediction
-from src.config import ENVIRONMENT
+from src.config import DOCS_ENABLED
 from src.match_queries import (
     BetSortField,
     SortDir,
@@ -101,8 +101,13 @@ async def lifespan(app: FastAPI):
 # App
 # ---------------------------------------------------------------------------
 
-# /docs, /redoc and /openapi.json publish the whole API surface: dev only.
-_docs = {} if ENVIRONMENT != "production" else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+# /docs, /redoc and /openapi.json publish the whole API surface: served only for
+# a recognised dev ENVIRONMENT (see src/config.py) — every other value hides them.
+_docs = (
+    {}
+    if DOCS_ENABLED
+    else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+)
 
 app = FastAPI(
     title="EdgeAI Trading Terminal API",
