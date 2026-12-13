@@ -62,8 +62,9 @@ if DASHBOARD_ORIGIN == "*" or "," in DASHBOARD_ORIGIN:
 
 # ---------------------------------------------------------------------------
 # Lifespan — fit GoalEngine exactly once at startup, reuse across all requests.
-# If the DB is empty, the engine starts unfitted and /predict returns 503 until
-# a backfill + /model/refit is called.
+# If the fit cannot be done (empty DB, a failing optimiser, a database error) the
+# server still starts: the engine stays unfitted, /predict returns 503 "model not
+# ready", and everything that serves stored predictions keeps working.
 # ---------------------------------------------------------------------------
 
 @asynccontextmanager
@@ -79,19 +80,28 @@ async def lifespan(app: FastAPI):
     """
     goal_engine = GoalEngine()
 
-    with Session(db_engine) as session:
-        try:
+    try:
+        with Session(db_engine) as session:
             goal_engine.fit_from_matches(session)
-            logger.info(
-                "GoalEngine fitted on startup: %d teams loaded.",
-                len(goal_engine.teams),
-            )
-        except RuntimeError as exc:
-            logger.warning(
-                "GoalEngine could not be fitted at startup: %s "
-                "— /predict will return 503 until data is loaded and /model/refit is called.",
-                exc,
-            )
+        logger.info(
+            "GoalEngine fitted on startup: %d teams loaded.",
+            len(goal_engine.teams),
+        )
+    except RuntimeError as exc:
+        # The expected case: no completed matches yet.
+        logger.warning(
+            "GoalEngine could not be fitted at startup: %s "
+            "— /predict will return 503 until data is loaded and /model/refit is called.",
+            exc,
+        )
+    except Exception:  # noqa: BLE001 — a failed fit must never keep the API down
+        logger.error(
+            "GoalEngine fit FAILED at startup; serving stored predictions only. "
+            "/predict returns 503 until /model/refit succeeds.",
+            exc_info=True,
+        )
+        # A fit that died part-way may have left parameters half set: start clean.
+        goal_engine = GoalEngine()
 
     app.state.goal_engine = goal_engine
     yield
@@ -376,8 +386,9 @@ def predict(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "GoalEngine has no fitted parameters — the database may be empty. "
-                "Run a data backfill then call POST /model/refit."
+                "Model not ready: the GoalEngine has no fitted parameters (empty "
+                "database, or the startup fit failed — see the server log). "
+                "Load data, then call POST /model/refit."
             ),
         )
 

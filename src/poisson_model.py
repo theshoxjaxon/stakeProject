@@ -132,6 +132,9 @@ class GoalEngine:
 
         if not res.success:
             logger.error(f"Model fitting failed: {res.message}")
+            # `self.teams` was set above; leave the engine unfitted so /predict
+            # answers 503 instead of running on empty parameters.
+            self.teams = []
             return
 
         logger.info(f"Model fitted successfully. Final log-likelihood: {-res.fun:.2f}")

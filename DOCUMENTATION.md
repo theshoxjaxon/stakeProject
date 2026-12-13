@@ -307,7 +307,10 @@ the predicted outcome and probability only once the 24h probability delay is ove
 `/health` was removed — use `/healthz`.
 
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
-requests; `/model/refit` refreshes it after new data lands. CORS allows exactly
+requests; `/model/refit` refreshes it after new data lands. If the startup fit
+fails for any reason the server still boots: the error is logged, `/predict`
+returns 503 "model not ready", and everything that serves stored predictions
+(`/upcoming`, `/history`, `/v1/predictions/*`) keeps working. CORS allows exactly
 one origin, `DASHBOARD_ORIGIN`.
 
 ### Deploying on Render
