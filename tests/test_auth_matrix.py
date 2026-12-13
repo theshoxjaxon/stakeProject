@@ -627,3 +627,94 @@ def test_trailing_slash_is_404_not_a_redirect(client, auth_headers, path):
 
     assert resp.status_code == 404
     assert "location" not in resp.headers
+
+
+# --- platform admin: the operator org comparison itself ----------------------------------
+
+
+def _refit(client, headers):
+    return client.post("/model/refit", headers=headers)
+
+
+def _operator_org_token(client, auth_headers, role, *, uppercase_claim=False):
+    """A token for a NEW user in the operator org (which `auth_headers("operator")` creates
+    and points PLATFORM_ADMIN_ORG_ID at)."""
+    from src.api import deps
+    from src.core.security import create_access_token
+    from src.models import User
+
+    auth_headers("operator")
+    org_id = deps.PLATFORM_ADMIN_ORG_ID
+    with client.test_sessionmaker() as session:
+        user = User(
+            id=uuid.uuid4(), org_id=uuid.UUID(org_id), email=f"{role}@operator.dev",
+            password_hash="not-a-real-hash", role=role,
+        )  # fmt: skip
+        session.add(user)
+        session.commit()
+        user_id = str(user.id)
+    claim = org_id.upper() if uppercase_claim else org_id
+    token = create_access_token(sub=user_id, org=claim, role=role, plan="premium")
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_with_the_operator_org_set_admins_and_owners_of_other_orgs_are_refused(
+    client, auth_headers
+):
+    """The org comparison, not just 'env is empty': deleting `!= PLATFORM_ADMIN_ORG_ID`
+    in require_platform_admin must fail this."""
+    from src.api import deps
+
+    operator = auth_headers("operator")
+    assert deps.PLATFORM_ADMIN_ORG_ID  # the operator org is configured
+
+    for caller in ("admin", "owner"):
+        resp = _refit(client, auth_headers(caller))
+        assert resp.status_code == 403, caller
+        assert resp.json()["detail"] == {"error": "platform_admin_only"}, caller
+
+    assert _refit(client, operator).status_code == 422  # the real operator still passes
+
+
+def test_a_member_of_the_operator_org_is_refused_by_the_role_gate(client, auth_headers):
+    member = _operator_org_token(client, auth_headers, "member")
+
+    resp = _refit(client, member)
+
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["error"] == "forbidden"
+
+
+def test_an_owner_of_the_operator_org_passes(client, auth_headers):
+    owner = _operator_org_token(client, auth_headers, "owner")
+
+    assert _refit(client, owner).status_code == 422  # gates passed; empty DB
+
+
+def test_the_org_claim_is_compared_case_insensitively(client, auth_headers):
+    admin = _operator_org_token(client, auth_headers, "admin", uppercase_claim=True)
+
+    assert _refit(client, admin).status_code == 422  # not 403
+
+
+def test_platform_admin_org_env_is_normalised_to_lowercase():
+    out = _run_python(
+        "import src.config as c; print(c.PLATFORM_ADMIN_ORG_ID)",
+        PLATFORM_ADMIN_ORG_ID="  ABCDEF12-0000-4000-8000-ABCDEF123456 ",
+    )
+    assert out == "abcdef12-0000-4000-8000-abcdef123456"
+
+
+# --- login limiter: one bucket per person, however they capitalise their email -----------
+
+
+def test_login_limit_is_shared_across_email_case_variants(client):
+    """users.email is CITEXT in production, so these are ONE account. Removing the
+    `.lower()` in the login limiter key would give each spelling its own 5 tries."""
+    variants = [
+        "Victim@matrix.dev", "vICTIM@matrix.dev", "VICTIM@matrix.dev",
+        "victim@matrix.dev", "ViCtIm@matrix.dev",
+    ]  # fmt: skip
+
+    assert [_login(client, v).status_code for v in variants] == [401] * 5
+    _assert_blocked(_login(client, "viCTim@matrix.dev"), 60)
