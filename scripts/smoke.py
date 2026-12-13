@@ -8,6 +8,11 @@ environment (an owner or admin of a throwaway org, so the API-key checks can run
 
     SMOKE_EMAIL=... SMOKE_PASSWORD=... python scripts/smoke.py --base-url ... --origin ...
 
+The deployment must have at least one prediction kicking off in the next 24h: an
+empty /v1/predictions/today FAILS the run (it would make the tier-redaction check
+vacuous). Credentials the run creates (API key, refresh token) are always revoked
+on the way out, even when a check aborts the run half-way.
+
 Exit codes: 0 all checks passed, 1 a check failed, 2 SMOKE_EMAIL / SMOKE_PASSWORD unset.
 """
 
@@ -69,6 +74,39 @@ def main(argv: list[str] | None = None) -> int:
     def bearer(token: str) -> dict:
         return {"Authorization": f"Bearer {token}"}
 
+    # Credentials this run creates, tracked so `finally` can revoke them even when
+    # a check aborts the run half-way: a leaked sk_live_ key or refresh token would
+    # stay valid in the deployed org. Cleared as the normal flow revokes them.
+    live: dict[str, str | None] = {"access": None, "refresh": None, "key_id": None}
+
+    def cleanup() -> None:
+        """Best-effort revoke/logout. Never raises and never hides the real failure."""
+        if live["key_id"] and live["access"]:
+            try:
+                http.post(
+                    f"{base}/v1/org/api-keys/{live['key_id']}/revoke",
+                    headers=bearer(live["access"]),
+                    timeout=15,
+                )
+            except requests.RequestException as exc:
+                print(
+                    f"cleanup: could not revoke API key {live['key_id']}: "
+                    f"{type(exc).__name__}",
+                    file=sys.stderr,
+                )
+        if live["refresh"]:
+            try:
+                http.post(
+                    f"{base}/v1/auth/logout",
+                    json={"refresh_token": live["refresh"]},
+                    timeout=15,
+                )
+            except requests.RequestException as exc:
+                print(
+                    f"cleanup: could not log out the refresh token: {type(exc).__name__}",
+                    file=sys.stderr,
+                )
+
     try:
         # probes + everything that must refuse an anonymous caller
         call("GET", "/healthz", 200)
@@ -86,16 +124,30 @@ def main(argv: list[str] | None = None) -> int:
             "POST", "/v1/auth/login", 200, json={"email": email, "password": password}
         ).json()
         access, refresh = tokens["access_token"], tokens["refresh_token"]
+        live["access"], live["refresh"] = access, refresh
         me = call("GET", "/v1/auth/me", 200, headers=bearer(access)).json()
         check("me is the smoke account", me.get("email") == email, str(me))
 
         # predictions: served; what the plan may see depends on the account's plan
         rows = call("GET", "/v1/predictions/today", 200, headers=bearer(access)).json()
+        # An empty or malformed body would make every redaction check below pass
+        # vacuously, so it is a failure in its own right.
+        rows_ok = (
+            isinstance(rows, list)
+            and bool(rows)
+            and all(isinstance(row, dict) for row in rows)
+        )
+        check(
+            "predictions/today is a non-empty list of objects",
+            rows_ok,
+            f"{type(rows).__name__} of {len(rows) if hasattr(rows, '__len__') else '?'}",
+        )
+        rows = rows if rows_ok else []
         predict = {"home_team": "A", "away_team": "B"}
         if me.get("plan") == "free":
             check(
                 "free tier hides pro-only fields",
-                not any(PRO_ONLY_KEYS & set(row) for row in rows),
+                rows_ok and not any(PRO_ONLY_KEYS & set(row) for row in rows),
             )
             call("POST", "/predict", 402, headers=bearer(access), json=predict)
         else:  # paid plan: allowed through (503 = model not fitted yet, still allowed)
@@ -112,30 +164,36 @@ def main(argv: list[str] | None = None) -> int:
         made = call(
             "POST", "/v1/org/api-keys", 201, headers=bearer(access), json={"scopes": []}
         ).json()
+        live["key_id"] = made["id"]  # before anything else can raise
         raw_key = made["api_key"]
         check("api key has the sk_live_ prefix", raw_key.startswith("sk_live_"))
         call("GET", "/v1/predictions/today", 200, headers=bearer(raw_key))
         listing = call("GET", "/v1/org/api-keys", 200, headers=bearer(access))
         check("raw key is never listed again", raw_key not in listing.text)
-        call(
+        revoked = call(
             "POST", f"/v1/org/api-keys/{made['id']}/revoke", 204, headers=bearer(access)
         )
+        if revoked.status_code == 204:
+            live["key_id"] = None  # nothing left for cleanup() to do
         call("GET", "/v1/predictions/today", 401, headers=bearer(raw_key))
 
         # refresh rotation + theft detection
         rotated = call(
             "POST", "/v1/auth/refresh", 200, json={"refresh_token": refresh}
         ).json()
+        live["refresh"] = rotated["refresh_token"]
         check("refresh token rotated", rotated["refresh_token"] != refresh)
         call(
             "POST", "/v1/auth/refresh", 401, json={"refresh_token": refresh}
         )  # reuse => revoked chain
-        call(
+        logged_out = call(
             "POST",
             "/v1/auth/logout",
             204,
             json={"refresh_token": rotated["refresh_token"]},
         )
+        if logged_out.status_code == 204:
+            live["refresh"] = None
 
         # CORS: the dashboard origin only, credentials allowed, never a wildcard
         preflight = {
@@ -177,6 +235,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except requests.RequestException as exc:
         check("server reachable", False, f"{type(exc).__name__}: {exc}")
+    except (KeyError, TypeError, ValueError) as exc:
+        # Almost always a 429/503/error body where a token or id was expected; the
+        # call() that got it already printed its FAIL line. Stop with a summary
+        # instead of a bare traceback.
+        check("response had the expected shape", False, f"{type(exc).__name__}: {exc}")
+    finally:
+        cleanup()
 
     print(
         f"\n{'SMOKE FAILED' if failures else 'SMOKE OK'}: {len(failures)} failing check(s)"
