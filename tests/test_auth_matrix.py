@@ -309,6 +309,26 @@ def test_readyz_does_not_leak_exception_text(client):
     assert "10.0.4.17" not in resp.text
 
 
+def test_readyz_redis_failure_logs_one_line_with_the_exception_type_only(
+    client, caplog
+):
+    from src.api import app
+    from src.api.deps import get_redis
+
+    app.dependency_overrides[get_redis] = lambda: _RedisDown()
+    with caplog.at_level(logging.ERROR):
+        resp = client.get("/readyz")
+
+    assert resp.status_code == 503
+    records = [r for r in caplog.records if "readyz" in r.getMessage()]
+    assert len(records) == 1
+    (record,) = records
+    assert record.levelno == logging.ERROR
+    assert "ConnectionError" in record.getMessage()
+    assert record.exc_info is None  # no traceback
+    assert "10.0.4.17" not in caplog.text  # the message of the exception stays out
+
+
 # --- rate limits: login, register, refit ---------------------------------------------
 
 EMAIL = "victim@matrix.dev"

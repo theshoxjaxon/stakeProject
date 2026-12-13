@@ -239,8 +239,11 @@ def readyz(
     try:
         redis_client.ping()
         checks["redis"] = "ok"
-    except Exception:  # noqa: BLE001
-        logger.exception("readyz: redis check failed")
+    except Exception as exc:  # noqa: BLE001
+        # One line, type only: same shape as the other Redis failure paths in
+        # deps.py (the message can carry the Redis host:port; a traceback per
+        # probe would flood the log during an outage).
+        logger.error("readyz: redis check failed (%s)", type(exc).__name__)
         checks["redis"] = "error"
 
     all_ok = all(v == "ok" for v in checks.values())
