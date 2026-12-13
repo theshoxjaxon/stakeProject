@@ -331,9 +331,15 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 never repeat or skip rows. Sending `sort_by` returns **422** (ordering by profit
 or result would leak a hidden order). Every plan gets the score, the actual
 result (`H`/`D`/`A`), the model's predicted outcome, its probability and
-`prediction_correct`; `was_win` and `profit` are premium-only. Free callers see
+`prediction_correct`; `was_win` and `profit` (premium's `settlement` block) are
+betting fields: premium-only, and only served when `BETTING_FIELDS_ENABLED` is on. Free callers see
 the predicted outcome and probability only once the 24h probability delay is over.
 `/health` was removed — use `/healthz`.
+
+**Betting fields are off at launch.** With `BETTING_FIELDS_ENABLED` unset/`false`
+no plan receives `fair_probabilities`, `edge_percent`, `recommended_selection`,
+`kelly_stake_percent` or (premium's `settlement`) `was_win` / `profit` (the model math is unchanged; they are simply not served).
+Set it to `true` to give pro and premium those fields again; free never gets them.
 
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
 requests; `/model/refit` refreshes it after new data lands. If the startup fit
@@ -420,6 +426,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `SPORTS_CACHE_TTL_HOURS` | `12` | /sports detection cache |
 | `PREDICTION_HORIZON_DAYS` | unset | only show kickoffs within N days |
 | `EDGE_THRESHOLD` | `0.05` | min edge to flag value |
+| `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and premium |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
 | `FEATURES_ENABLED` | `true` | form/H2H/rest/xG/injury multipliers |

@@ -95,7 +95,18 @@ def test_free_tier_withholds_probabilities_for_future_kickoff() -> None:
 # --- pro ------------------------------------------------------------------------
 
 
-def test_pro_tier_adds_fair_edge_and_stake_fields() -> None:
+def test_pro_tier_has_no_betting_fields_by_default() -> None:
+    out = serialize_prediction(_prediction(), plan="pro")
+
+    for key in (
+        "fair_probabilities", "edge_percent", "recommended_selection", "kelly_stake_percent"
+    ):  # fmt: skip
+        assert key not in out
+    assert out["probabilities"] is not None  # the model's numbers are still served
+
+
+def test_pro_tier_adds_fair_edge_and_stake_fields_when_enabled(monkeypatch) -> None:
+    monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
     out = serialize_prediction(_prediction(), plan="pro")
 
     assert out["fair_probabilities"] == {
@@ -138,16 +149,31 @@ def test_premium_tier_adds_model_version_features_and_settlement() -> None:
 
     assert out["model_version"] == MODEL_VERSION
     assert out["feature_breakdown"] is None  # not yet persisted — see docstring
+    # was_win / profit describe a staked bet: with the betting fields, off by default.
     assert out["settlement"] == {
         "result_settled": True,
         "actual_outcome": "H",
-        "was_win": True,
-        "profit": 245.0,
         "settled_at": settled_at,
     }
-    # Premium is a superset of pro.
+    assert "fair_probabilities" not in out
+    assert "kelly_stake_percent" not in out
+
+
+def test_premium_tier_includes_betting_fields_when_enabled(monkeypatch) -> None:
+    monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
+    out = serialize_prediction(_prediction(), plan="premium")
+
     assert "fair_probabilities" in out
     assert "kelly_stake_percent" in out
+    assert out["recommended_selection"] == "H"  # stored 'home' is served canonically
+
+
+def test_premium_settlement_reports_the_canonical_code_for_either_stored_form() -> None:
+    for stored in ("home", "H"):
+        out = serialize_prediction(
+            _prediction(result_settled=True, actual_outcome=stored), plan="premium"
+        )
+        assert out["settlement"]["actual_outcome"] == "H"
 
 
 def test_premium_tier_never_delays_probabilities() -> None:
@@ -199,13 +225,25 @@ def test_prediction_correct_is_false_when_the_model_picked_the_wrong_side() -> N
     assert out["prediction_correct"] is False
 
 
-def test_free_and_pro_never_get_was_win_or_profit_but_premium_does() -> None:
-    for plan in ("free", "pro"):
-        out = serialize_prediction(_finished(), plan=plan)
-        assert "was_win" not in str(out) and "profit" not in str(out), plan
-        assert "settlement" not in out, plan
+def test_free_and_pro_never_get_was_win_or_profit(monkeypatch) -> None:
+    for flag in (False, True):
+        monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", flag)
+        for plan in ("free", "pro"):
+            out = serialize_prediction(_finished(), plan=plan)
+            assert "was_win" not in str(out) and "profit" not in str(out), plan
+            assert "settlement" not in out, plan
 
-    assert serialize_prediction(_finished(), plan="premium")["settlement"]["was_win"]
+
+def test_premium_gets_was_win_and_profit_only_when_betting_fields_are_enabled(
+    monkeypatch,
+) -> None:
+    settlement = serialize_prediction(_finished(), plan="premium")["settlement"]
+    assert "was_win" not in settlement and "profit" not in settlement
+
+    monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
+    settlement = serialize_prediction(_finished(), plan="premium")["settlement"]
+    assert settlement["was_win"] is True
+    assert settlement["profit"] is not None
 
 
 def test_free_predicted_outcome_follows_the_24h_probability_delay() -> None:

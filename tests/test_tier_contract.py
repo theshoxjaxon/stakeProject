@@ -7,12 +7,15 @@ side door (raw column names, sort order).
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-PRO_ONLY = {
+# The betting advice derived from the model. Off for launch (BETTING_FIELDS_ENABLED
+# defaults to false): NO tier sees these. When switched on, pro and premium do.
+BETTING_FIELDS = {
     "fair_probabilities",
     "edge_percent",
     "recommended_selection",
@@ -20,13 +23,9 @@ PRO_ONLY = {
 }
 PREMIUM_ONLY = {"model_version", "feature_breakdown", "settlement"}
 # Fields inside `settlement` — premium-only wherever they appear.
-SETTLEMENT_KEYS = {
-    "result_settled",
-    "actual_outcome",
-    "was_win",
-    "profit",
-    "settled_at",
-}
+SETTLEMENT_KEYS = {"result_settled", "actual_outcome", "settled_at"}
+# Also inside `settlement`, but they describe a staked bet: same switch as BETTING_FIELDS.
+STAKE_KEYS = {"was_win", "profit"}
 # Raw DB columns: no plan may ever see these names — the serializer renames/reshapes.
 NEVER_EXPOSED = {
     "market_home", "market_draw", "market_away",
@@ -104,28 +103,77 @@ def _bodies(client, auth_headers, plan):
 def test_free_sees_neither_pro_nor_premium_fields(client, auth_headers, route):
     keys = _keys(_bodies(client, auth_headers, "free")[route])
 
-    assert not keys & PRO_ONLY
+    assert not keys & BETTING_FIELDS
     assert not keys & PREMIUM_ONLY
     assert not keys & SETTLEMENT_KEYS
     assert not keys & NEVER_EXPOSED
 
 
+@pytest.fixture()
+def betting_fields_on(monkeypatch):
+    monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
+
+
+@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_pro_has_pro_fields_but_no_premium_fields(client, auth_headers, route):
+def test_no_tier_sees_betting_fields_by_default(client, auth_headers, plan, route):
+    """Launch default (BETTING_FIELDS_ENABLED unset): not even premium gets the advice."""
+    from src import config
+
+    assert config.BETTING_FIELDS_ENABLED is False
+    body = json.dumps(_bodies(client, auth_headers, plan)[route], default=str)
+
+    assert not _keys(json.loads(body)) & (BETTING_FIELDS | STAKE_KEYS)
+    assert "kelly" not in body and "edge_percent" not in body
+
+
+@pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
+def test_pro_has_no_premium_fields_and_no_raw_columns(client, auth_headers, route):
     keys = _keys(_bodies(client, auth_headers, "pro")[route])
 
-    assert PRO_ONLY <= keys
     assert not keys & PREMIUM_ONLY
     assert not keys & SETTLEMENT_KEYS
     assert not keys & NEVER_EXPOSED
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_premium_has_everything_but_still_no_raw_columns(client, auth_headers, route):
+def test_premium_keeps_settlement_and_model_version_without_betting_fields(
+    client, auth_headers, route
+):
     keys = _keys(_bodies(client, auth_headers, "premium")[route])
 
-    assert PRO_ONLY | PREMIUM_ONLY | SETTLEMENT_KEYS <= keys
+    assert PREMIUM_ONLY | SETTLEMENT_KEYS <= keys
+    assert not keys & (BETTING_FIELDS | STAKE_KEYS)
     assert not keys & NEVER_EXPOSED
+
+
+@pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
+def test_with_the_flag_on_pro_gets_betting_fields_but_no_premium_fields(
+    client, auth_headers, betting_fields_on, route
+):
+    keys = _keys(_bodies(client, auth_headers, "pro")[route])
+
+    assert BETTING_FIELDS <= keys
+    assert not keys & PREMIUM_ONLY
+    assert not keys & (SETTLEMENT_KEYS | STAKE_KEYS)
+    assert not keys & NEVER_EXPOSED
+
+
+@pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
+def test_with_the_flag_on_premium_has_everything(
+    client, auth_headers, betting_fields_on, route
+):
+    keys = _keys(_bodies(client, auth_headers, "premium")[route])
+
+    assert BETTING_FIELDS | PREMIUM_ONLY | SETTLEMENT_KEYS | STAKE_KEYS <= keys
+    assert not keys & NEVER_EXPOSED
+
+
+@pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
+def test_with_the_flag_on_free_still_gets_no_betting_fields(
+    client, auth_headers, betting_fields_on, route
+):
+    assert not _keys(_bodies(client, auth_headers, "free")[route]) & BETTING_FIELDS
 
 
 @pytest.mark.parametrize("plan", ["free", "pro"])

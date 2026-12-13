@@ -12,11 +12,15 @@ Tiers are additive — pro is free plus more, premium is pro plus more:
            Plus, for EVERY tier: the final score, the actual result (H/D/A),
            and — as soon as the probabilities are visible — the model's
            predicted outcome, its probability, and whether it was right.
-- pro:     + fair%, edge%, kelly stake% — "live": no delay, ever.
-- premium: + model_version, settlement (was_win, profit, ...) —
+- pro:     "live": no delay, ever. With BETTING_FIELDS_ENABLED on, also fair%,
+           edge%, the recommended selection and kelly stake% (pro and premium
+           only). Off by default: no tier sees them.
+- premium: + model_version, settlement (result_settled, actual_outcome,
+           settled_at; plus was_win and profit with BETTING_FIELDS_ENABLED) —
            feature_breakdown is reserved and currently always null.
 
-was_win and profit (the staked-bet outcome) are premium-only; the all-tier
+was_win and profit (the staked-bet outcome) are premium-only and, like the other
+betting fields, only served when BETTING_FIELDS_ENABLED is on; the all-tier
 `prediction_correct` is about the model's pick, not a bet.
 
 Requires ``prediction.match`` to already be loaded (e.g. via
@@ -29,6 +33,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src import config
 from src.outcomes import normalize_outcome
 
 # Single source of truth for the model identifier — the legacy /predict
@@ -137,7 +142,19 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     if plan == "free":
         return out
 
-    # pro and premium both get this.
+    # pro and premium both get this — but only when betting fields are switched on
+    # (BETTING_FIELDS_ENABLED, default off): the model math is untouched, the
+    # fields are simply not served.
+    if config.BETTING_FIELDS_ENABLED:
+        _add_betting_fields(out, prediction)
+
+    if plan == "pro":
+        return out
+
+    return _add_premium_fields(out, prediction)
+
+
+def _add_betting_fields(out: dict, prediction: Any) -> None:
     out["fair_probabilities"] = {
         "home": 1.0 / prediction.fair_home if prediction.fair_home else None,
         "draw": 1.0 / prediction.fair_draw if prediction.fair_draw else None,
@@ -163,10 +180,8 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     out["recommended_selection"] = normalize_outcome(prediction.recommended_selection)
     out["kelly_stake_percent"] = prediction.recommended_stake_percent
 
-    if plan == "pro":
-        return out
 
-    # premium only.
+def _add_premium_fields(out: dict, prediction: Any) -> dict:
     out["model_version"] = MODEL_VERSION
     # Per-prediction feature multipliers (form/H2H/rest/xG/injury) aren't
     # persisted anywhere yet — main.py computes them transiently and
@@ -178,8 +193,10 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     out["settlement"] = {
         "result_settled": prediction.result_settled,
         "actual_outcome": normalize_outcome(prediction.actual_outcome),
-        "was_win": prediction.was_win,
-        "profit": prediction.profit,
         "settled_at": prediction.settled_at,
     }
+    # was_win / profit describe a staked bet, so they go with the betting fields.
+    if config.BETTING_FIELDS_ENABLED:
+        out["settlement"]["was_win"] = prediction.was_win
+        out["settlement"]["profit"] = prediction.profit
     return out

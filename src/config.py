@@ -65,6 +65,12 @@ _DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").strip().lower()
 DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 
+# Betting fields in the prediction API (fair odds, edge %, recommended selection,
+# kelly stake %). Off for launch: the model's numbers are served, the betting
+# advice derived from them is not. Applies to every tier; read per request in
+# src/api/serializers.py, the only place tier logic lives.
+BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
+
 # Proxies in front of the app that each APPEND to X-Forwarded-For. The client
 # is the entry that many hops from the RIGHT (the left side is client-forgeable).
 # 0 = no proxy: ignore the header and use the socket peer. Render: 1 — VERIFY ON
