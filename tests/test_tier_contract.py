@@ -128,36 +128,194 @@ def test_premium_has_everything_but_still_no_raw_columns(client, auth_headers, r
     assert not keys & NEVER_EXPOSED
 
 
-def test_free_history_never_reveals_outcomes_or_profit(client, auth_headers):
-    """A settled, winning, profitable prediction — free still learns none of that."""
+@pytest.mark.parametrize("plan", ["free", "pro"])
+def test_free_and_pro_history_never_reveal_bet_profit_or_win(
+    client, auth_headers, plan
+):
+    """A settled, winning, profitable bet — below premium the caller learns the match
+    result and whether the MODEL was right (track record), but never the bet's
+    was_win or profit."""
     _seed_settled_prediction(client, kickoff_hours_ago=48, profit=12345.0, tag="B")
 
-    body = client.get("/history", headers=auth_headers("free")).text
+    body = client.get("/history", headers=auth_headers(plan)).text
 
     assert "12345" not in body
     assert "was_win" not in body
+    assert "profit" not in body
 
 
-def test_history_sort_param_cannot_leak_hidden_profit_ordering(client, auth_headers):
-    """Sorting by profit would reveal profit order even with the field hidden."""
+# Track-record fields: every tier, both routes that serve predictions.
+TRACK_RECORD = {
+    "score", "result", "predicted_outcome", "predicted_probability", "prediction_correct",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
+def test_every_tier_gets_the_track_record_fields(client, auth_headers, plan, route):
+    body = _bodies(client, auth_headers, plan)[route]
+    row = body[0] if isinstance(body, list) else body
+
+    assert TRACK_RECORD <= set(row)
+    assert row["score"] == {"home": 2, "away": 1}
+    assert row["result"] == "H"  # actual_outcome "home"
+    assert row["predicted_outcome"] == "H"  # home_prob 0.5 is the highest
+    assert row["predicted_probability"] == 0.5
+    assert row["prediction_correct"] is True
+
+
+def _seed_rows(client, rows):
+    """rows: [(aware kickoff, settled)] -> prediction ids in the order given."""
+    from src.models import Match, Prediction
+
+    ids = []
+    with client.test_sessionmaker() as session:
+        for n, (kickoff, settled) in enumerate(rows):
+            match_id = str(uuid.uuid4())
+            session.add(
+                Match(
+                    id=match_id, date=kickoff, home_team=f"H{n}", away_team=f"A{n}",
+                    status="completed" if settled else "scheduled",
+                    home_score=2 if settled else None,
+                    away_score=1 if settled else None,
+                    sport_key="soccer_epl",
+                )
+            )  # fmt: skip
+            prediction = Prediction(
+                match_id=match_id, kickoff=kickoff.replace(tzinfo=None),
+                league="soccer_epl", home_prob=0.5, draw_prob=0.3, away_prob=0.2,
+                actual_outcome="home" if settled else None,
+                was_win=True if settled else None,
+                profit=7.0 if settled else 0.0, result_settled=settled,
+            )  # fmt: skip
+            session.add(prediction)
+            session.flush()
+            ids.append(prediction.id)
+        session.commit()
+    return ids
+
+
+def _history_ids(client, headers, query=""):
+    resp = client.get(f"/history?{query}", headers=headers)
+    assert resp.status_code == 200, resp.text
+    return [row["id"] for row in resp.json()]
+
+
+def test_history_is_ordered_by_kickoff_whatever_the_profit(client, auth_headers):
     older_but_richer = _seed_settled_prediction(
         client, kickoff_hours_ago=96, profit=500.0, tag="old"
     )
     newer_but_poorer = _seed_settled_prediction(
         client, kickoff_hours_ago=48, profit=1.0, tag="new"
     )
-    headers = auth_headers("free")
 
-    default = [p["id"] for p in client.get("/history", headers=headers).json()]
-    by_pnl = [
-        p["id"]
-        for p in client.get(
-            "/history?sort_by=pnl&sort_dir=desc", headers=headers
-        ).json()
-    ]
+    ids = _history_ids(client, auth_headers("free"))
 
-    assert default == [newer_but_poorer, older_but_richer]  # newest kickoff first
-    assert by_pnl == default  # sort_by is not honored
+    assert ids == [newer_but_poorer, older_but_richer]  # newest kickoff first
+
+
+@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("sort_by", ["pnl", "result", "date", "anything"])
+def test_history_rejects_sort_by_instead_of_silently_ignoring_it(
+    client, auth_headers, plan, sort_by
+):
+    """Sorting by profit would reveal profit order even with the field hidden, so no
+    sort_by is honoured — and a client that sends one must be told, not given
+    date-ordered rows under a 200 it will take for a profit sort."""
+    _seed_settled_prediction(client, kickoff_hours_ago=48, profit=1.0, tag="x")
+
+    resp = client.get(
+        f"/history?sort_by={sort_by}&sort_dir=desc", headers=auth_headers(plan)
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["error"] == "sort_by_not_supported"
+
+
+def test_history_settled_only_false_adds_pending_rows_with_tier_redaction(
+    client, auth_headers
+):
+    now = datetime.now(timezone.utc)
+    settled, upcoming = _seed_rows(
+        client, [(now - timedelta(hours=48), True), (now + timedelta(hours=3), False)]
+    )
+    free = auth_headers("free")
+
+    assert _history_ids(client, free) == [settled]  # default: settled only
+    everything = client.get("/history?settled_only=false", headers=free).json()
+    assert [row["id"] for row in everything] == [upcoming, settled]  # kickoff desc
+
+    pending = everything[0]
+    assert pending["probabilities"] is None and pending["delayed"] is True
+    assert pending["predicted_outcome"] is None  # the pick would leak the probabilities
+    assert pending["prediction_correct"] is None
+    assert pending["result"] is None and pending["score"] is None
+
+    pro_rows = client.get(
+        "/history?settled_only=false", headers=auth_headers("pro")
+    ).json()
+    assert pro_rows[0]["predicted_outcome"] == "H"  # pro is live: no delay
+    assert pro_rows[0]["result"] is None  # but nothing has happened yet
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=501", "limit=-1", "offset=-1"])
+def test_history_rejects_out_of_range_paging(client, auth_headers, query):
+    assert (
+        client.get(f"/history?{query}", headers=auth_headers("free")).status_code == 422
+    )
+
+
+def test_history_default_page_is_100_and_the_maximum_is_500(client, auth_headers):
+    base = datetime.now(timezone.utc) - timedelta(hours=48)
+    _seed_rows(client, [(base - timedelta(minutes=i), True) for i in range(101)])
+    free = auth_headers("free")
+
+    assert len(_history_ids(client, free)) == 100
+    assert len(_history_ids(client, free, "limit=500")) == 101
+    assert len(_history_ids(client, free, "limit=7")) == 7
+
+
+def test_history_sort_dir_asc_reverses_the_kickoff_order(client, auth_headers):
+    now = datetime.now(timezone.utc)
+    ids = _seed_rows(  # seeded oldest first
+        client, [(now - timedelta(hours=h), True) for h in (96, 72, 48)]
+    )
+    free = auth_headers("free")
+
+    assert _history_ids(client, free, "sort_dir=asc") == ids
+    assert _history_ids(client, free, "sort_dir=desc") == ids[::-1]
+    assert _history_ids(client, free) == ids[::-1]  # desc is the default
+
+
+@pytest.mark.parametrize("direction", ["desc", "asc"])
+def test_history_pages_never_repeat_or_skip_rows_even_with_tied_kickoffs(
+    client, auth_headers, direction
+):
+    """Three fixtures kick off at the same instant: without id as the final sort key,
+    LIMIT/OFFSET pages may repeat or skip them."""
+    now = datetime.now(timezone.utc)
+    tied = now - timedelta(hours=60)
+    ids = _seed_rows(
+        client,
+        [(now - timedelta(hours=90), True), (tied, True), (tied, True), (tied, True),
+         (now - timedelta(hours=30), True)],
+    )  # fmt: skip
+    free = auth_headers("free")
+
+    full = _history_ids(client, free, f"sort_dir={direction}&limit=500")
+    pages = []
+    for offset in (0, 2, 4):
+        pages += _history_ids(
+            client, free, f"sort_dir={direction}&limit=2&offset={offset}"
+        )
+
+    assert pages == full  # concatenated pages are exactly the full list
+    assert sorted(full) == sorted(ids)  # nothing missing, nothing repeated
+    tied_ids = ids[1:4]
+    assert [i for i in full if i in tied_ids] == sorted(
+        tied_ids, reverse=(direction == "desc")
+    )  # ties broken by id, in the sort direction
+    assert _history_ids(client, free, f"sort_dir={direction}&offset=50") == []
 
 
 def test_free_today_feed_withholds_probabilities_for_upcoming_fixtures(

@@ -105,11 +105,14 @@ def get_bet_history(
     direction = desc if sort_dir == SortDir.DESC else asc
     primary_col = _SORT_COLUMN[sort_by]
 
-    # Always add Match.date DESC as a stable tiebreaker so identical PNL / result
-    # rows are deterministically ordered by most-recent fixture first.
+    # PNL / RESULT sorts: Match.date DESC breaks ties between identical values.
+    # Always last: Prediction.id, in the primary direction. Two fixtures can kick
+    # off at the same instant; without a unique final key, LIMIT/OFFSET pages may
+    # repeat or skip those rows.
     order_clauses = [direction(primary_col)]
     if sort_by != BetSortField.DATE:
         order_clauses.append(desc(Match.date))
+    order_clauses.append(direction(Prediction.id))
 
     stmt = (
         select(Prediction)

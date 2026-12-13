@@ -8,8 +8,15 @@ Tiers are additive — pro is free plus more, premium is pro plus more:
 
 - free:    fixture, kickoff, 1X2 probabilities — but only 24h after kickoff
            ("delayed 24h": before that, probabilities are withheld entirely).
+           Plus, for EVERY tier: the final score, the actual result (H/D/A),
+           and — as soon as the probabilities are visible — the model's
+           predicted outcome, its probability, and whether it was right.
 - pro:     + fair%, edge%, kelly stake% — "live": no delay, ever.
-- premium: + model_version, feature breakdown, full settlement history.
+- premium: + model_version, settlement (was_win, profit, ...) —
+           feature_breakdown is reserved and currently always null.
+
+was_win and profit (the staked-bet outcome) are premium-only; the all-tier
+`prediction_correct` is about the model's pick, not a bet.
 
 Requires ``prediction.match`` to already be loaded (e.g. via
 ``selectinload(Prediction.match)`` in the caller's query) — this function
@@ -50,6 +57,50 @@ def _probabilities_visible(prediction: Any, plan: str) -> bool:
     return datetime.now(timezone.utc) - _as_utc(prediction.kickoff) >= _FREE_TIER_DELAY
 
 
+_RESULT_CODE = {"home": "H", "draw": "D", "away": "A"}
+
+
+def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
+    """The track-record fields every plan gets (never was_win / profit).
+
+    score / result are public facts about a finished match: no delay. The
+    predicted outcome is the model's most likely side (ties: home, draw, away),
+    so it — and `prediction_correct`, which would reveal it — follow the same
+    visibility as the probabilities themselves. Unknown values are None, not
+    guessed.
+    """
+    match = prediction.match
+    score = (
+        {"home": match.home_score, "away": match.away_score}
+        if match.home_score is not None and match.away_score is not None
+        else None
+    )
+    actual = prediction.actual_outcome if prediction.result_settled else None
+
+    predicted = None
+    predicted_probability = None
+    if probabilities_visible:
+        probs = {
+            "home": prediction.home_prob,
+            "draw": prediction.draw_prob,
+            "away": prediction.away_prob,
+        }
+        predicted = max(probs, key=probs.get)
+        predicted_probability = probs[predicted]
+
+    return {
+        "score": score,
+        "result": _RESULT_CODE.get(actual),
+        "predicted_outcome": _RESULT_CODE.get(predicted),
+        "predicted_probability": predicted_probability,
+        "prediction_correct": (
+            predicted == actual
+            if predicted is not None and actual is not None
+            else None
+        ),
+    }
+
+
 def serialize_prediction(prediction: Any, plan: str) -> dict:
     """Serialize one prediction for a caller on `plan` ('free' | 'pro' | 'premium')."""
     probabilities_visible = _probabilities_visible(prediction, plan)
@@ -73,6 +124,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
             else None
         ),
         "delayed": not probabilities_visible,
+        **_result_fields(prediction, probabilities_visible),
     }
 
     if plan == "free":

@@ -295,18 +295,21 @@ def upcoming_matches(
     ]
 
 
-# TODO(week 2): the PUBLIC track-record page gets its OWN redacted endpoint
-# (e.g. GET /v1/public/track-record: settled results only, no stake/edge/probabilities).
-# Do NOT reopen /history for it: /history is authenticated and tier-gated.
+# The public track-record page reads this endpoint (authenticated, any tier):
+# serialize_prediction gives EVERY plan the score, the actual result, the model's
+# predicted outcome and whether it was right — and never was_win/profit below
+# premium. Stake/edge/fair odds stay pro+; probabilities keep the free 24h delay.
 @app.get(
     "/history",
     tags=["History"],
-    summary="Prediction history",
+    summary="Prediction history (paginated)",
 )
 def prediction_history(
+    sort_by: str | None = Query(None, include_in_schema=False),
     sort_dir: SortDir = SortDir.DESC,
     settled_only: bool = True,
     limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     principal: Principal = Depends(enforce_daily_rate_limit),
     plan: str = Depends(get_current_plan),
     db: Session = Depends(get_db),
@@ -314,13 +317,28 @@ def prediction_history(
     """
     Past predictions, newest kickoff first by default.
 
+    - **sort_dir**: `asc` | `desc`, by kickoff then id (so pages never repeat or skip rows)
+    - **settled_only**: `false` to include pending/unsettled predictions
+    - **limit** / **offset**: page through the result; a page shorter than
+      `limit` is the last one
+
     Fields are tier-gated by serialize_prediction exactly like /v1/predictions.
     Always ordered by kickoff: ordering by profit/outcome would leak the
-    hidden ordering of fields a free or pro caller isn't allowed to see.
+    hidden ordering of fields a free or pro caller isn't allowed to see, so
+    `sort_by` is rejected instead of being silently ignored.
     """
-    stmt = get_bet_history(
-        sort_by=BetSortField.DATE, sort_dir=sort_dir, settled_only=settled_only
-    ).limit(limit)
+    if sort_by is not None:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "sort_by_not_supported", "sortable_by": "kickoff"},
+        )
+    stmt = (
+        get_bet_history(
+            sort_by=BetSortField.DATE, sort_dir=sort_dir, settled_only=settled_only
+        )
+        .limit(limit)
+        .offset(offset)
+    )
     return [serialize_prediction(p, plan) for p in db.execute(stmt).scalars().all()]
 
 

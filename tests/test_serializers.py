@@ -38,7 +38,9 @@ def _prediction(**overrides):
         was_win=None,
         profit=0.0,
         settled_at=None,
-        match=SimpleNamespace(home_team="Arsenal", away_team="Chelsea"),
+        match=SimpleNamespace(
+            home_team="Arsenal", away_team="Chelsea", home_score=None, away_score=None
+        ),
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -151,3 +153,99 @@ def test_premium_tier_never_delays_probabilities() -> None:
     out = serialize_prediction(_prediction(kickoff=future_kickoff), plan="premium")
 
     assert out["delayed"] is False
+
+
+# --- track-record fields: every tier ------------------------------------------
+
+_RESULT_KEYS = {
+    "score", "result", "predicted_outcome", "predicted_probability", "prediction_correct",
+}  # fmt: skip
+
+
+def _finished(actual="home", **overrides):
+    """A settled fixture that finished 2-1, kicked off 48h ago (free delay is over)."""
+    fields = dict(
+        kickoff=datetime.now(timezone.utc) - timedelta(hours=48),
+        result_settled=True,
+        actual_outcome=actual,
+        was_win=True,
+        profit=245.0,
+        match=SimpleNamespace(
+            home_team="Arsenal", away_team="Chelsea", home_score=2, away_score=1
+        ),
+    )
+    fields.update(overrides)
+    return _prediction(**fields)
+
+
+def test_every_tier_gets_score_result_and_whether_the_model_was_right() -> None:
+    for plan in ("free", "pro", "premium"):
+        out = serialize_prediction(_finished("home"), plan=plan)
+
+        assert out["score"] == {"home": 2, "away": 1}, plan
+        assert out["result"] == "H", plan
+        assert out["predicted_outcome"] == "H", plan  # home_prob 0.45 is the highest
+        assert out["predicted_probability"] == 0.45, plan
+        assert out["prediction_correct"] is True, plan
+
+
+def test_prediction_correct_is_false_when_the_model_picked_the_wrong_side() -> None:
+    out = serialize_prediction(_finished("away"), plan="free")
+
+    assert out["result"] == "A"
+    assert out["predicted_outcome"] == "H"
+    assert out["prediction_correct"] is False
+
+
+def test_free_and_pro_never_get_was_win_or_profit_but_premium_does() -> None:
+    for plan in ("free", "pro"):
+        out = serialize_prediction(_finished(), plan=plan)
+        assert "was_win" not in str(out) and "profit" not in str(out), plan
+        assert "settlement" not in out, plan
+
+    assert serialize_prediction(_finished(), plan="premium")["settlement"]["was_win"]
+
+
+def test_free_predicted_outcome_follows_the_24h_probability_delay() -> None:
+    """The pick is derived from the probabilities, so it must not leak them early."""
+    recent = _finished(kickoff=datetime.now(timezone.utc) - timedelta(hours=1))
+    out = serialize_prediction(recent, plan="free")
+
+    assert out["probabilities"] is None
+    assert out["predicted_outcome"] is None
+    assert out["predicted_probability"] is None
+    assert out["prediction_correct"] is None  # would reveal the pick
+    # ...while the match facts are public:
+    assert out["score"] == {"home": 2, "away": 1}
+    assert out["result"] == "H"
+
+
+def test_pro_sees_the_pick_before_kickoff_and_nothing_is_guessed() -> None:
+    out = serialize_prediction(_prediction(), plan="pro")  # upcoming, unsettled
+
+    assert out["predicted_outcome"] == "H"
+    assert out["score"] is None
+    assert out["result"] is None
+    assert out["prediction_correct"] is None
+
+
+def test_unsettled_prediction_has_no_result_even_if_actual_outcome_is_set() -> None:
+    out = serialize_prediction(
+        _finished(), plan="pro"
+    )  # sanity: settled -> result present
+    assert out["result"] == "H"
+
+    unsettled = _finished()
+    unsettled.result_settled = False
+    out = serialize_prediction(unsettled, plan="pro")
+    assert out["result"] is None
+    assert out["prediction_correct"] is None
+
+
+def test_tied_probabilities_pick_home_then_draw_then_away() -> None:
+    out = serialize_prediction(
+        _finished(home_prob=0.3, draw_prob=0.4, away_prob=0.4), plan="pro"
+    )
+
+    assert out["predicted_outcome"] == "D"
+    assert out["predicted_probability"] == 0.4
