@@ -34,3 +34,16 @@ jobs:
 
       - name: Run tests
         run: python -m pytest
+
+  # Separate job: independent of the test job above, so a red test run can't hide a leak.
+  secret-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gitleaks needs history to scan the pushed commit range
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
