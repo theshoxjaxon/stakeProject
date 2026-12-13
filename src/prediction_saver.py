@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 from src.models import Match, Prediction, Bet
 from src.logger import get_logger
+from src.outcomes import normalize_outcome, outcome_from_scores
 
 logger = get_logger(__name__)
 
@@ -31,7 +32,7 @@ def save_prediction(
         fair_odds: Dict with 'home', 'draw', 'away' fair odds
         edges: Dict with 'home', 'draw', 'away' edges (%)
         stake_percent: Recommended stake percentage (0-100)
-        selected_side: 'home', 'draw', 'away', or None
+        selected_side: 'home'/'draw'/'away' (or 'H'/'D'/'A'), or None. Stored as H/D/A.
         edge_threshold: Minimum edge to recommend bet (e.g., 0.05 = 5%)
         bankroll: Current bankroll in currency units
     
@@ -47,10 +48,14 @@ def save_prediction(
     recommended_stake = 0.0
     edge_used = 0.0
     
-    if selected_side and edges.get(selected_side, 0) >= edge_threshold:
-        recommended_selection = selected_side
+    # The dicts are keyed 'home'/'draw'/'away'; the stored selection is the
+    # canonical 'H'/'D'/'A' (src/outcomes.py).
+    side = normalize_outcome(selected_side)
+    side_key = {"H": "home", "D": "draw", "A": "away"}.get(side)
+    if side_key and edges.get(side_key, 0) >= edge_threshold:
+        recommended_selection = side
         recommended_stake = stake_percent
-        edge_used = edges[selected_side]
+        edge_used = edges[side_key]
     
     # Create prediction record
     prediction = Prediction(
@@ -83,13 +88,13 @@ def save_prediction(
         bet = Bet(
             prediction_id=prediction.id,
             selection=recommended_selection,
-            odds=odds.get(recommended_selection),
+            odds=odds.get(side_key),
             stake_amount=stake_amount,
             stake_percent=recommended_stake,
             status='pending'
         )
         session.add(bet)
-        logger.info(f"📊 BET RECOMMENDED: {match.home_team} vs {match.away_team} -> {recommended_selection.upper()} @ {odds.get(recommended_selection):.2f} | Stake: {recommended_stake:.1f}% ({stake_amount:,.0f} UZS) | Edge: +{edge_used:.1f}%")
+        logger.info(f"📊 BET RECOMMENDED: {match.home_team} vs {match.away_team} -> {recommended_selection.upper()} @ {odds.get(side_key):.2f} | Stake: {recommended_stake:.1f}% ({stake_amount:,.0f} UZS) | Edge: +{edge_used:.1f}%")
     
     session.commit()
     logger.debug(f"Prediction saved for match {match.id}: {match.home_team} vs {match.away_team}")
@@ -116,13 +121,8 @@ def update_prediction_result(
         True if updated, False if not found
     """
     
-    # Determine actual outcome
-    if home_score > away_score:
-        actual_outcome = 'home'
-    elif away_score > home_score:
-        actual_outcome = 'away'
-    else:
-        actual_outcome = 'draw'
+    # Determine actual outcome (canonical 'H' / 'D' / 'A')
+    actual_outcome = outcome_from_scores(home_score, away_score)
     
     # Find the latest prediction for this match
     prediction = session.query(Prediction).filter(
@@ -139,7 +139,7 @@ def update_prediction_result(
     
     # Update associated bet if exists
     if prediction.bet:
-        if prediction.bet.selection == actual_outcome:
+        if normalize_outcome(prediction.bet.selection) == actual_outcome:
             prediction.bet.status = 'won'
             # Calculate profit: stake * (odds - 1)
             prediction.bet.profit = prediction.bet.stake_amount * (prediction.bet.odds - 1)

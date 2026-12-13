@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from src.database import get_session
 from src.models import Match, Prediction, Bet
+from src.outcomes import normalize_outcome, outcome_from_scores
 from src.logger import get_logger
 from datetime import datetime, timedelta
 
@@ -16,13 +17,8 @@ logger = get_logger(__name__)
 
 def update_prediction_result(session, match_id, home_score, away_score):
     """Update prediction with actual result."""
-    # Determine actual outcome
-    if home_score > away_score:
-        actual_outcome = 'home'
-    elif away_score > home_score:
-        actual_outcome = 'away'
-    else:
-        actual_outcome = 'draw'
+    # Determine actual outcome (canonical 'H' / 'D' / 'A')
+    actual_outcome = outcome_from_scores(home_score, away_score)
     
     # Find the latest prediction for this match
     prediction = session.query(Prediction).filter(
@@ -38,7 +34,7 @@ def update_prediction_result(session, match_id, home_score, away_score):
     
     # Update associated bet if exists
     if prediction.bet:
-        if prediction.bet.selection == actual_outcome:
+        if normalize_outcome(prediction.bet.selection) == actual_outcome:
             prediction.bet.status = 'won'
             prediction.bet.profit = prediction.bet.stake_amount * (prediction.bet.odds - 1)
             logger.info(f"✅ BET WON! {prediction.bet.selection.upper()} - Profit: +{prediction.bet.profit:,.0f} UZS")

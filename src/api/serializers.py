@@ -29,6 +29,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src.outcomes import normalize_outcome
+
 # Single source of truth for the model identifier — the legacy /predict
 # endpoint imports this too, rather than hardcoding its own copy.
 MODEL_VERSION = "dixon-coles-v1"
@@ -58,9 +60,6 @@ def _probabilities_visible(prediction: Any, plan: str) -> bool:
     return datetime.now(timezone.utc) - _as_utc(prediction.kickoff) >= _FREE_TIER_DELAY
 
 
-_RESULT_CODE = {"home": "H", "draw": "D", "away": "A"}
-
-
 def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
     """The track-record fields every plan gets (never was_win / profit).
 
@@ -76,7 +75,13 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
         if match.home_score is not None and match.away_score is not None
         else None
     )
-    actual = prediction.actual_outcome if prediction.result_settled else None
+    # Rows were written as 'H'/'D'/'A' (settle_bets, main.py) or 'home'/'draw'/'away'
+    # (older writers); read both. An unrecognised value is None, never a guess.
+    actual = (
+        normalize_outcome(prediction.actual_outcome)
+        if prediction.result_settled
+        else None
+    )
 
     predicted = None
     predicted_probability = None
@@ -86,13 +91,14 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
             "draw": prediction.draw_prob,
             "away": prediction.away_prob,
         }
-        predicted = max(probs, key=probs.get)
-        predicted_probability = probs[predicted]
+        predicted_side = max(probs, key=probs.get)
+        predicted = normalize_outcome(predicted_side)
+        predicted_probability = probs[predicted_side]
 
     return {
         "score": score,
-        "result": _RESULT_CODE.get(actual),
-        "predicted_outcome": _RESULT_CODE.get(predicted),
+        "result": actual,
+        "predicted_outcome": predicted,
         "predicted_probability": predicted_probability,
         "prediction_correct": (
             predicted == actual
@@ -154,7 +160,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
             else None
         ),
     }
-    out["recommended_selection"] = prediction.recommended_selection
+    out["recommended_selection"] = normalize_outcome(prediction.recommended_selection)
     out["kelly_stake_percent"] = prediction.recommended_stake_percent
 
     if plan == "pro":
@@ -171,7 +177,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     out["feature_breakdown"] = None
     out["settlement"] = {
         "result_settled": prediction.result_settled,
-        "actual_outcome": prediction.actual_outcome,
+        "actual_outcome": normalize_outcome(prediction.actual_outcome),
         "was_win": prediction.was_win,
         "profit": prediction.profit,
         "settled_at": prediction.settled_at,

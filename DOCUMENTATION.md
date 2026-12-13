@@ -217,6 +217,12 @@ unsettled row for that match is updated in place on re-runs, so re-running
 `main.py` never duplicates). `src/settle_bets.py` later compares the
 recommendation with the final score and writes win/loss + profit.
 
+**Outcome codes.** `predictions.recommended_selection`, `predictions.actual_outcome`
+and `bets.selection` are stored as `H` / `D` / `A` (`src/outcomes.py`). Older
+writers used `home` / `draw` / `away`; the API reads both, every writer now emits
+`H`/`D`/`A`, and the `a7c3d9e1b2f4` Alembic data migration rewrites existing rows
+(run `alembic upgrade head`).
+
 ---
 
 ## 5. Tournament auto-detection

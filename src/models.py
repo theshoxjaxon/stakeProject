@@ -157,13 +157,13 @@ class Prediction(Base):
     edge_away: Mapped[float | None] = mapped_column(Float, nullable=True)
     
     # Bet recommendation
-    recommended_selection: Mapped[str | None] = mapped_column(String(10), nullable=True)  # 'home', 'draw', 'away'
+    recommended_selection: Mapped[str | None] = mapped_column(String(10), nullable=True)  # canonical 'H' / 'D' / 'A' — see src/outcomes.py
     recommended_stake_percent: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)  # % of bankroll
     recommended_stake_amount: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)  # actual currency
     edge_used: Mapped[float | None] = mapped_column(Float, nullable=True)  # edge that triggered bet
     
     # Results tracking
-    actual_outcome: Mapped[str | None] = mapped_column(String(10), nullable=True)  # 'home', 'draw', 'away'
+    actual_outcome: Mapped[str | None] = mapped_column(String(10), nullable=True)  # canonical 'H' / 'D' / 'A' — see src/outcomes.py
     was_win: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     profit: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     result_settled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -198,7 +198,7 @@ class Bet(Base):
     )
     
     # Bet details
-    selection: Mapped[str] = mapped_column(String(10), nullable=False)  # 'home', 'draw', 'away'
+    selection: Mapped[str] = mapped_column(String(10), nullable=False)  # canonical 'H' / 'D' / 'A' — see src/outcomes.py
     odds: Mapped[float] = mapped_column(Float, nullable=False)
     stake_amount: Mapped[float] = mapped_column(Float, nullable=False)  # actual currency
     stake_percent: Mapped[float] = mapped_column(Float, nullable=False)  # % of bankroll

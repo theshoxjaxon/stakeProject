@@ -10,6 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from src.api.serializers import MODEL_VERSION, serialize_prediction
 
 
@@ -102,7 +104,7 @@ def test_pro_tier_adds_fair_edge_and_stake_fields() -> None:
         "away": 1.0 / 4.0,
     }
     assert out["edge_percent"] == {"home": 7.0, "draw": -2.0, "away": 1.0}
-    assert out["recommended_selection"] == "home"
+    assert out["recommended_selection"] == "H"  # stored as 'home', served as H
     assert out["kelly_stake_percent"] == 3.5
     assert "model_version" not in out
     assert "feature_breakdown" not in out
@@ -126,7 +128,7 @@ def test_premium_tier_adds_model_version_features_and_settlement() -> None:
     out = serialize_prediction(
         _prediction(
             result_settled=True,
-            actual_outcome="home",
+            actual_outcome="H",
             was_win=True,
             profit=245.0,
             settled_at=settled_at,
@@ -138,7 +140,7 @@ def test_premium_tier_adds_model_version_features_and_settlement() -> None:
     assert out["feature_breakdown"] is None  # not yet persisted — see docstring
     assert out["settlement"] == {
         "result_settled": True,
-        "actual_outcome": "home",
+        "actual_outcome": "H",
         "was_win": True,
         "profit": 245.0,
         "settled_at": settled_at,
@@ -249,3 +251,34 @@ def test_tied_probabilities_pick_home_then_draw_then_away() -> None:
 
     assert out["predicted_outcome"] == "D"
     assert out["predicted_probability"] == 0.4
+
+
+# --- both stored forms of actual_outcome give the same, correct answer ----------
+# settle_bets.py / main.py write 'H'/'D'/'A'; older writers wrote 'home'/'draw'/'away'.
+
+
+@pytest.mark.parametrize(
+    "stored, result, correct",
+    [
+        ("H", "H", True), ("home", "H", True),      # the model's pick (home, 0.45) was right
+        ("A", "A", False), ("away", "A", False),
+        ("D", "D", False), ("draw", "D", False),
+        ("Home", "H", True), (" h ", "H", True),   # tolerant of case/whitespace
+    ],
+)  # fmt: skip
+def test_result_and_prediction_correct_read_both_stored_forms(
+    stored, result, correct
+) -> None:
+    out = serialize_prediction(_finished(stored), plan="free")
+
+    assert out["result"] == result
+    assert out["predicted_outcome"] == "H"
+    assert out["prediction_correct"] is correct
+
+
+@pytest.mark.parametrize("stored", ["", "X", "1", "winner"])
+def test_an_unrecognised_stored_outcome_is_null_not_a_guess(stored) -> None:
+    out = serialize_prediction(_finished(stored), plan="free")
+
+    assert out["result"] is None
+    assert out["prediction_correct"] is None
