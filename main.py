@@ -1,8 +1,9 @@
 """Main CLI orchestrator for the modular football prediction engine.
 
 Pipeline: (optional xG sync) → backfill if empty → fetch odds (leagues +
-in-season tournaments) → fit Dixon-Coles → predict every upcoming match with
-odds → save/update one Prediction row per match → print the value table.
+in-season tournaments) → fetch recent scores + settle finished predictions →
+fit Dixon-Coles → predict every upcoming match with odds → save/update one
+Prediction row per match → print the value table.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from src.match_queries import matches_for_prediction
 from src.models import Match, Odds, Prediction
 from src.numeric import py_float
 from src.poisson_model import GoalEngine
+from src.settle_cycle import run_settle_cycle
 from src.tournaments import sport_title
 from src.value_detector import ValueQuant
 
@@ -190,18 +192,22 @@ def run_pipeline() -> None:
     1. Optional xG sync (XG_SYNC_ENABLED).
     2. If DB is empty — backfill recent results to seed matches and Elo.
     3. Fetch current odds for leagues + in-season tournaments.
-    4. Fit the Dixon-Coles engine from completed matches.
-    5. Predict every upcoming match with odds; save predictions; print table.
+    4. Fetch recent scores (only for sports with a pending prediction) and settle
+       finished predictions, so the fit below sees the newest results.
+    5. Fit the Dixon-Coles engine from completed matches.
+    6. Predict every upcoming match with odds; save predictions; print table.
     """
     init_db(DATABASE_URL)
     engine = get_engine(DATABASE_URL)
 
     _sync_xg_if_enabled()
 
+    scores_just_fetched = False
     if _db_is_empty():
         logger.info("Database empty — running backfill to seed matches and Elo...")
         n = run_backfill()
         logger.info("Backfill updated %s matches.", n)
+        scores_just_fetched = True
 
     # Fetch odds before opening the long-lived read session below — SQLite
     # write transactions and an open read snapshot don't mix well.
@@ -214,6 +220,10 @@ def run_pipeline() -> None:
         result["sports_skipped_cache"],
         result["sports_processed"],
     )
+
+    # Settle finished predictions (and pull the scores they need). Right after a
+    # backfill the last days' scores were just fetched, so only settle.
+    run_settle_cycle(fetch=not scores_just_fetched)
 
     use_ai = advisor_enabled()
     if not use_ai:

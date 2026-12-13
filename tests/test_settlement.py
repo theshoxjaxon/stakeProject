@@ -166,6 +166,139 @@ def test_unfinished_matches_are_left_unsettled(engine) -> None:
         assert pred.result_settled is False and pred.actual_outcome is None
 
 
+# --- the fetch-then-settle cycle ---------------------------------------------------
+
+
+def test_sports_needing_scores_only_lists_finished_looking_unsettled_predictions(
+    engine,
+) -> None:
+    from src.settle_cycle import sports_needing_scores
+
+    with Session(engine) as session:
+        _add(session, "due", status="scheduled", score=None, sport="soccer_epl")
+        _add(session, "playing", status="scheduled", score=None,
+             kickoff_ago=timedelta(hours=1), sport="soccer_spain_la_liga")  # fmt: skip
+        _add(session, "too_old", status="scheduled", score=None,
+             kickoff_ago=timedelta(days=9), sport="soccer_germany_bundesliga")  # fmt: skip
+        _add(session, "done", status="completed", sport="soccer_uefa_champs_league")
+        _add(session, "settled", status="scheduled", score=None, settled=True,
+             sport="soccer_uefa_europa_league")  # fmt: skip
+        _add(session, "nokey", status="scheduled", score=None, sport=None)
+        session.commit()
+
+        assert sports_needing_scores(session) == ["soccer_epl"]
+
+
+def _patch_cycle(monkeypatch, engine, fetch):
+    monkeypatch.setattr("src.settle_cycle.get_engine", lambda *_a, **_k: engine)
+    monkeypatch.setattr("src.settle_cycle.init_db", lambda *_a, **_k: None)
+    monkeypatch.setattr("src.fetch_data.fetch_historical_scores", fetch)
+
+
+def test_cycle_fetches_only_the_sports_that_need_it_then_settles(
+    engine, monkeypatch
+) -> None:
+    from src.settle_cycle import run_settle_cycle
+
+    with Session(engine) as session:
+        _add(session, "due", status="scheduled", score=None, sport="soccer_epl")
+        _add(session, "idle", status="scheduled", score=None,
+             kickoff_ago=timedelta(hours=1), sport="soccer_spain_la_liga")  # fmt: skip
+        session.commit()
+    calls = []
+
+    def fake_fetch(sport_keys):
+        calls.append(list(sport_keys))
+        with Session(engine) as s:  # the scores arrive
+            m = s.get(Match, "due")
+            m.status, m.home_score, m.away_score = "completed", 1, 0
+            s.commit()
+        return {"matches_updated": 1, "sports_processed": len(sport_keys)}
+
+    _patch_cycle(monkeypatch, engine, fake_fetch)
+    result = run_settle_cycle()
+
+    assert calls == [["soccer_epl"]]  # not La Liga: nothing there is finished yet
+    assert result["settled"] == 1 and result["fetch_error"] is None
+    with Session(engine) as session:
+        pred = session.query(Prediction).filter_by(match_id="due").one()
+        assert pred.result_settled and pred.actual_outcome == "H"
+
+
+def test_cycle_spends_no_credits_when_nothing_is_pending(engine, monkeypatch) -> None:
+    from src.settle_cycle import run_settle_cycle
+
+    def must_not_be_called(_sports):
+        raise AssertionError("scores fetched with nothing pending")
+
+    _patch_cycle(monkeypatch, engine, must_not_be_called)
+
+    assert run_settle_cycle()["settled"] == 0
+
+
+def test_cycle_with_fetch_false_only_settles(engine, monkeypatch) -> None:
+    from src.settle_cycle import run_settle_cycle
+
+    with Session(engine) as session:
+        _add(session, "due", status="scheduled", score=None)
+        _add(session, "have", status="completed", score=(0, 0), selection=None)
+        session.commit()
+
+    def must_not_be_called(_sports):
+        raise AssertionError("fetch=False must not call the API")
+
+    _patch_cycle(monkeypatch, engine, must_not_be_called)
+    result = run_settle_cycle(fetch=False)
+
+    assert result["settled"] == 1 and result["sports_fetched"] == []
+
+
+def test_a_failed_fetch_is_reported_and_stored_results_still_settle(
+    engine, monkeypatch
+) -> None:
+    from src.settle_cycle import run_settle_cycle
+
+    with Session(engine) as session:
+        _add(session, "due", status="scheduled", score=None, sport="soccer_epl")
+        _add(
+            session,
+            "have",
+            status="completed",
+            score=(1, 0),
+            selection="H",
+            sport="soccer_epl",
+        )
+        session.commit()
+
+    def boom(_sports):
+        raise RuntimeError("Odds API authentication failed (401)")
+
+    _patch_cycle(monkeypatch, engine, boom)
+    result = run_settle_cycle()
+
+    assert result["fetch_error"].startswith("RuntimeError")
+    assert result["settled"] == 1  # the already-finished match
+
+
+def test_predictions_beyond_the_scores_window_are_counted_not_dropped(
+    engine, monkeypatch
+) -> None:
+    from src.settle_cycle import run_settle_cycle
+
+    with Session(engine) as session:
+        _add(
+            session,
+            "old",
+            status="scheduled",
+            score=None,
+            kickoff_ago=timedelta(days=9),
+        )
+        session.commit()
+    _patch_cycle(monkeypatch, engine, lambda _s: pytest.fail("nothing fetchable"))
+
+    assert run_settle_cycle()["beyond_lookback"] == 1
+
+
 # --- the legacy writers use the same codes ----------------------------------------
 
 

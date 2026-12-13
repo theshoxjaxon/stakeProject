@@ -73,23 +73,43 @@ venv/bin/python main.py
 ```
 
 This is the single command that executes the code fully: it syncs odds
-(leagues **plus any tournament currently in season**), fits the model, prints
-the prediction/value table to the console, and saves predictions to the DB.
+(leagues **plus any tournament currently in season**), pulls the scores of
+finished matches and settles their predictions (see "Daily loop" below), fits
+the model, prints the prediction/value table to the console, and saves
+predictions to the DB.
+
+From an empty database the order is: `alembic upgrade head` → `main.py`. On an
+empty `matches` table `main.py` first backfills the last 3 days of results
+(The Odds API's scores endpoint looks back at most 3 days; there is no bulk
+historical loader yet), so the first fit is small.
+
+**Odds API credits** (500/month on the free plan): odds cost 2 credits per sport
+(`uk,eu` regions × the `h2h` market); scores cost 2 per sport (`daysFrom` is set);
+`/sports` is free. The first run on an empty DB with 5 competitions in season is
+about 20 credits. A re-run within 60 minutes costs 0 for odds (credit protector).
+The settle step fetches scores **only for sports that have an unsettled
+prediction whose match should be over by now**, so a day with nothing to settle
+costs 0.
 
 ### Everything else
 
 ```bash
 venv/bin/python -m uvicorn src.api:app --reload   # REST API on :8000 (frontend backend)
 venv/bin/python view_predictions.py               # dashboard of saved predictions
-venv/bin/python -m src.settle_bets                # settle finished matches → win/loss
+venv/bin/python -m src.settle_cycle               # fetch last-3-days scores, then settle (cron this daily)
+venv/bin/python -m src.settle_bets                # settle only, from scores already stored (no API calls)
 venv/bin/python -m src.accountant                 # ROI / win-rate report
 venv/bin/python update_results.py                 # legacy result updater (Bet rows)
 venv/bin/python -m pytest                         # test suite
 ```
 
-Typical daily loop: `main.py` (morning, get picks) → matches finish →
-`main.py` again next day (its score fetch marks results) → `-m src.settle_bets`
-→ `-m src.accountant`.
+Daily loop: run `main.py` once a day (it fetches odds, then runs the same settle
+step as `python -m src.settle_cycle`, then refits and predicts), or run
+`python -m src.settle_cycle` on its own from cron when you only want settlement
+(exit code 1 if the score fetch failed — stored results are still settled).
+`-m src.accountant` then reports ROI. Predictions whose kickoff is more than
+`SCORES_DAYS_FROM` (3) days old with no stored score cannot be settled from The
+Odds API any more; the cycle logs how many, rather than skipping them silently.
 
 ---
 
@@ -120,6 +140,9 @@ stakeProject/
 │   │
 │   ├── prediction_saver.py  # legacy save/settle helpers (Bet-table flow)
 │   ├── settle_bets.py       # settle Prediction rows against final scores
+│   ├── settle_cycle.py      # fetch last-3-days scores (only where needed), then settle
+│   ├── outcomes.py          # canonical 1X2 codes H/D/A (+ reader for legacy home/draw/away)
+│   ├── numeric.py           # py_float(): numpy scalars must not reach DB writes
 │   ├── accountant.py        # win-rate / P&L report
 │   ├── match_queries.py     # shared future-match SELECTs + bet-history sorting
 │   ├── predict.py           # alternate pure-Elo value scan (research path)
@@ -373,7 +396,8 @@ delete `src/api/routers/admin.py` and its mount in `src/api/__init__.py`.
 | Command | What it does |
 |---|---|
 | `venv/bin/python view_predictions.py` | dashboard: recent predictions, bet status, 1/7/30-day P&L |
-| `venv/bin/python -m src.settle_bets` | settles unsettled predictions against final scores (skips no-bet rows) |
+| `venv/bin/python -m src.settle_cycle` | fetches the last days' scores (only for sports with a pending prediction), then settles — the daily cron command |
+| `venv/bin/python -m src.settle_bets` | settles unsettled predictions against stored scores (no API calls; skips no-bet rows) |
 | `venv/bin/python -m src.accountant` | totals: settled bets, win rate, profit |
 | `venv/bin/python update_results.py` | legacy settler for the `bets` table flow |
 | `venv/bin/python scripts/seed_dev.py` | seed a dev database |
