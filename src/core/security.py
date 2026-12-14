@@ -65,14 +65,17 @@ def verify_password(password: str, password_hash: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def create_access_token(*, sub: str, org: str, role: str, plan: str) -> str:
-    """Issue a signed access token for one user/org/role/plan combination."""
+def create_access_token(*, sub: str, org: str, role: str) -> str:
+    """Issue a signed access token for one user/org/role combination.
+
+    No plan claim: it goes stale the moment a subscription changes, and the plan is
+    always read from the subscriptions table (src/api/deps.py), never from a token.
+    """
     now = datetime.now(timezone.utc)
     payload = {
         "sub": sub,
         "org": org,
         "role": role,
-        "plan": plan,
         "typ": "access",
         "jti": str(uuid.uuid4()),
         "iat": now,

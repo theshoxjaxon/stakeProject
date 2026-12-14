@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 # The betting advice derived from the model. Off for launch (BETTING_FIELDS_ENABLED
-# defaults to false): NO tier sees these. When switched on, pro and premium do.
+# defaults to false): NO tier sees these. When switched on, pro and max do.
 BETTING_FIELDS = {
     "fair_probabilities",
     "edge_percent",
@@ -22,7 +22,7 @@ BETTING_FIELDS = {
     "kelly_stake_percent",
 }
 PREMIUM_ONLY = {"model_version", "feature_breakdown", "settlement"}
-# Fields inside `settlement` — premium-only wherever they appear.
+# Fields inside `settlement` — max-only wherever they appear.
 SETTLEMENT_KEYS = {"result_settled", "actual_outcome", "settled_at"}
 # Also inside `settlement`, but they describe a staked bet: same switch as BETTING_FIELDS.
 STAKE_KEYS = {"was_win", "profit"}
@@ -100,7 +100,7 @@ def _bodies(client, auth_headers, plan):
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_free_sees_neither_pro_nor_premium_fields(client, auth_headers, route):
+def test_free_sees_neither_pro_nor_max_fields(client, auth_headers, route):
     keys = _keys(_bodies(client, auth_headers, "free")[route])
 
     assert not keys & BETTING_FIELDS
@@ -114,10 +114,10 @@ def betting_fields_on(monkeypatch):
     monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
 
 
-@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("plan", ["free", "pro", "max"])
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
 def test_no_tier_sees_betting_fields_by_default(client, auth_headers, plan, route):
-    """Launch default (BETTING_FIELDS_ENABLED unset): not even premium gets the advice."""
+    """Launch default (BETTING_FIELDS_ENABLED unset): not even max gets the advice."""
     from src import config
 
     assert config.BETTING_FIELDS_ENABLED is False
@@ -128,7 +128,7 @@ def test_no_tier_sees_betting_fields_by_default(client, auth_headers, plan, rout
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_pro_has_no_premium_fields_and_no_raw_columns(client, auth_headers, route):
+def test_pro_has_no_max_fields_and_no_raw_columns(client, auth_headers, route):
     keys = _keys(_bodies(client, auth_headers, "pro")[route])
 
     assert not keys & PREMIUM_ONLY
@@ -137,10 +137,10 @@ def test_pro_has_no_premium_fields_and_no_raw_columns(client, auth_headers, rout
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_premium_keeps_settlement_and_model_version_without_betting_fields(
+def test_max_keeps_settlement_and_model_version_without_betting_fields(
     client, auth_headers, route
 ):
-    keys = _keys(_bodies(client, auth_headers, "premium")[route])
+    keys = _keys(_bodies(client, auth_headers, "max")[route])
 
     assert PREMIUM_ONLY | SETTLEMENT_KEYS <= keys
     assert not keys & (BETTING_FIELDS | STAKE_KEYS)
@@ -148,7 +148,7 @@ def test_premium_keeps_settlement_and_model_version_without_betting_fields(
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_with_the_flag_on_pro_gets_betting_fields_but_no_premium_fields(
+def test_with_the_flag_on_pro_gets_betting_fields_but_no_max_fields(
     client, auth_headers, betting_fields_on, route
 ):
     keys = _keys(_bodies(client, auth_headers, "pro")[route])
@@ -160,10 +160,10 @@ def test_with_the_flag_on_pro_gets_betting_fields_but_no_premium_fields(
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
-def test_with_the_flag_on_premium_has_everything(
+def test_with_the_flag_on_max_has_everything(
     client, auth_headers, betting_fields_on, route
 ):
-    keys = _keys(_bodies(client, auth_headers, "premium")[route])
+    keys = _keys(_bodies(client, auth_headers, "max")[route])
 
     assert BETTING_FIELDS | PREMIUM_ONLY | SETTLEMENT_KEYS | STAKE_KEYS <= keys
     assert not keys & NEVER_EXPOSED
@@ -180,7 +180,7 @@ def test_with_the_flag_on_free_still_gets_no_betting_fields(
 def test_free_and_pro_history_never_reveal_bet_profit_or_win(
     client, auth_headers, plan
 ):
-    """A settled, winning, profitable bet — below premium the caller learns the match
+    """A settled, winning, profitable bet — below max the caller learns the match
     result and whether the MODEL was right (track record), but never the bet's
     was_win or profit."""
     _seed_settled_prediction(client, kickoff_hours_ago=48, profit=12345.0, tag="B")
@@ -198,7 +198,7 @@ TRACK_RECORD = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("plan", ["free", "pro", "max"])
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
 def test_every_tier_gets_the_track_record_fields(client, auth_headers, plan, route):
     body = _bodies(client, auth_headers, plan)[route]
@@ -262,7 +262,7 @@ def test_history_is_ordered_by_kickoff_whatever_the_profit(client, auth_headers)
     assert ids == [newer_but_poorer, older_but_richer]  # newest kickoff first
 
 
-@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("plan", ["free", "pro", "max"])
 @pytest.mark.parametrize("sort_by", ["pnl", "result", "date", "anything"])
 def test_history_rejects_sort_by_instead_of_silently_ignoring_it(
     client, auth_headers, plan, sort_by

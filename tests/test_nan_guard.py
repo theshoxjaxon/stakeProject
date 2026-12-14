@@ -46,7 +46,7 @@ def _row(home=NAN, draw=NAN, away=NAN, *, settled=False, outcome=None):
     )  # fmt: skip
 
 
-@pytest.mark.parametrize("plan", ["free", "pro", "premium"])
+@pytest.mark.parametrize("plan", ["free", "pro", "max"])
 @pytest.mark.parametrize(
     "probs",
     [

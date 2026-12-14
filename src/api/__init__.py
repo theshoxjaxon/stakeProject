@@ -321,7 +321,7 @@ def upcoming_matches(
 # The public track-record page reads this endpoint (authenticated, any tier):
 # serialize_prediction gives EVERY plan the score, the actual result, the model's
 # predicted outcome and whether it was right — and never was_win/profit below
-# premium. Stake/edge/fair odds and was_win/profit need BETTING_FIELDS_ENABLED
+# max. Stake/edge/fair odds and was_win/profit need BETTING_FIELDS_ENABLED
 # (pro+, off by default); probabilities keep the free 24h delay.
 @app.get(
     "/history",

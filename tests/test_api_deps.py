@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import fakeredis
+import jwt
 import pytest
 from fastapi import HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
@@ -22,7 +23,7 @@ from src.api.deps import (
     require_plan,
     require_role,
 )
-from src.core.security import create_access_token, hash_token
+from src.core.security import JWT_SECRET, create_access_token, hash_token
 from src.models import ApiKey, Base, Organization
 
 
@@ -65,7 +66,7 @@ def _bearer(token: str) -> HTTPAuthorizationCredentials:
 
 
 def test_current_principal_resolves_valid_jwt(db_session: Session) -> None:
-    token = create_access_token(sub="user-1", org="org-1", role="owner", plan="pro")
+    token = create_access_token(sub="user-1", org="org-1", role="owner")
 
     principal = current_principal(credentials=_bearer(token), db=db_session)
 
@@ -145,7 +146,7 @@ def test_require_role_rejects_unlisted_role() -> None:
 def test_require_plan_allows_when_org_meets_minimum(
     db_session: Session, redis_client: fakeredis.FakeRedis
 ) -> None:
-    org = _make_org(db_session, plan="premium")
+    org = _make_org(db_session, plan="max")
     principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
 
     result = require_plan("pro")(
@@ -176,11 +177,18 @@ def test_require_plan_blocks_when_org_below_minimum(
 def test_require_plan_ignores_jwt_plan_claim_and_reads_db(
     db_session: Session, redis_client: fakeredis.FakeRedis
 ) -> None:
-    """A JWT can claim plan=premium; require_plan must not trust it — only the DB counts."""
+    """A JWT can claim plan=max; require_plan must not trust it — only the DB counts."""
     org = _make_org(db_session, plan="free")
-    token = create_access_token(
-        sub="user-1", org=str(org.id), role="owner", plan="premium"
-    )
+    now = datetime.now(timezone.utc)
+    token = jwt.encode(
+        {
+            "sub": "user-1", "org": str(org.id), "role": "owner", "plan": "max",
+            "typ": "access", "jti": str(uuid.uuid4()),
+            "iat": now, "exp": now + timedelta(minutes=15),
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )  # fmt: skip
     principal = current_principal(credentials=_bearer(token), db=db_session)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -195,7 +203,7 @@ def test_require_plan_treats_expired_plan_as_free(
     db_session: Session, redis_client: fakeredis.FakeRedis
 ) -> None:
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
-    org = _make_org(db_session, plan="premium", plan_expires_at=yesterday)
+    org = _make_org(db_session, plan="max", plan_expires_at=yesterday)
     principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -211,9 +219,9 @@ def test_require_plan_serves_cached_plan_until_cache_cleared(
 ) -> None:
     org = _make_org(db_session, plan="free")
     principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
-    redis_client.set(f"org_plan:{org.id}", "premium", ex=60)
+    redis_client.set(f"org_plan:{org.id}", "max", ex=60)
 
-    # DB says free, but the 60s cache says premium — cache wins.
+    # DB says free, but the 60s cache says max — cache wins.
     result = require_plan("pro")(
         principal=principal, db=db_session, redis_client=redis_client
     )

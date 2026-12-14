@@ -379,8 +379,8 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 never repeat or skip rows. Sending `sort_by` returns **422** (ordering by profit
 or result would leak a hidden order). Every plan gets the score, the actual
 result (`H`/`D`/`A`), the model's predicted outcome, its probability and
-`prediction_correct`; `was_win` and `profit` (premium's `settlement` block) are
-betting fields: premium-only, and only served when `BETTING_FIELDS_ENABLED` is on. Free callers see
+`prediction_correct`; `was_win` and `profit` (max's `settlement` block) are
+betting fields: max-only, and only served when `BETTING_FIELDS_ENABLED` is on. Free callers see
 the predicted outcome and probability only once the 24h probability delay is over.
 `/health` was removed — use `/healthz`.
 
@@ -393,8 +393,8 @@ finds. If such a row exists anyway, every tier gets `probabilities`, `predicted_
 
 **Betting fields are off at launch.** With `BETTING_FIELDS_ENABLED` unset/`false`
 no plan receives `fair_probabilities`, `edge_percent`, `recommended_selection`,
-`kelly_stake_percent` or (premium's `settlement`) `was_win` / `profit` (the model math is unchanged; they are simply not served).
-Set it to `true` to give pro and premium those fields again; free never gets them.
+`kelly_stake_percent` or (max's `settlement`) `was_win` / `profit` (the model math is unchanged; they are simply not served).
+Set it to `true` to give pro and max those fields again; free never gets them.
 
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
 requests; `/model/refit` refreshes it after new data lands (it fits a fresh engine and
@@ -484,7 +484,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `PREDICTION_HORIZON_DAYS` | unset | only show kickoffs within N days |
 | `EDGE_THRESHOLD` | `0.05` | min edge to flag value |
 | `MIN_TEAM_MATCHES` | `10` | completed matches a team needs before a forecast is published; `main.py` stores none (and removes a stale unsettled one) for a fixture with a team below it, and logs the teams; the backtest excludes the same matches |
-| `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and premium |
+| `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and max |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
 | `MODEL_PATH` | `elo` | served model: `elo` (Elo → Poisson) or `dc` (Dixon-Coles challenger) |

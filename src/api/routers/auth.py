@@ -76,9 +76,7 @@ class MeResponse(BaseModel):
 
 
 def _issue_token_pair(db: Session, user: User, org: Organization) -> TokenPair:
-    access = create_access_token(
-        sub=str(user.id), org=str(org.id), role=user.role, plan=org.plan
-    )
+    access = create_access_token(sub=str(user.id), org=str(org.id), role=user.role)
     raw_refresh, _ = issue_refresh_token(db, user.id)
     return TokenPair(access_token=access, refresh_token=raw_refresh)
 
@@ -171,9 +169,7 @@ def refresh(body: RefreshRequest, db: Session = Depends(get_db)) -> TokenPair:
         raise HTTPException(status_code=401, detail={"error": "invalid_refresh_token"})
 
     org = db.get(Organization, user.org_id)
-    access = create_access_token(
-        sub=str(user.id), org=str(org.id), role=user.role, plan=org.plan
-    )
+    access = create_access_token(sub=str(user.id), org=str(org.id), role=user.role)
     db.commit()
     return TokenPair(access_token=access, refresh_token=raw_new)
 

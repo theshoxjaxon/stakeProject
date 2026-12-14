@@ -347,7 +347,7 @@ class Organization(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("plan IN ('free', 'pro', 'premium')", name="ck_organizations_plan"),
+        CheckConstraint("plan IN ('free', 'pro', 'max')", name="ck_organizations_plan"),
     )
 
 

@@ -5,7 +5,7 @@ for what a caller sees lives here, never scattered through the routers.
 (Endpoint-level plan gating — require_plan, daily quotas — is in src/api/deps.py.)
 Callers just call ``serialize_prediction(p, plan)`` and ship the result.
 
-Tiers are additive — pro is free plus more, premium is pro plus more:
+Tiers are additive — pro is free plus more, max is pro plus more:
 
 - free:    fixture, kickoff, 1X2 probabilities — but only 24h after kickoff
            ("delayed 24h": before that, probabilities are withheld entirely).
@@ -13,13 +13,13 @@ Tiers are additive — pro is free plus more, premium is pro plus more:
            and — as soon as the probabilities are visible — the model's
            predicted outcome, its probability, and whether it was right.
 - pro:     "live": no delay, ever. With BETTING_FIELDS_ENABLED on, also fair%,
-           edge%, the recommended selection and kelly stake% (pro and premium
+           edge%, the recommended selection and kelly stake% (pro and max
            only). Off by default: no tier sees them.
-- premium: + model_version, settlement (result_settled, actual_outcome,
+- max: + model_version, settlement (result_settled, actual_outcome,
            settled_at; plus was_win and profit with BETTING_FIELDS_ENABLED) —
            feature_breakdown is reserved and currently always null.
 
-was_win and profit (the staked-bet outcome) are premium-only and, like the other
+was_win and profit (the staked-bet outcome) are max-only and, like the other
 betting fields, only served when BETTING_FIELDS_ENABLED is on; the all-tier
 `prediction_correct` is about the model's pick, not a bet.
 
@@ -67,7 +67,7 @@ def _probabilities_usable(prediction: Any) -> bool:
 def _probabilities_visible(prediction: Any, plan: str) -> bool:
     """
     free: only once the fixture is >=24h in the past ("delayed 24h" — a
-    historical/research feed, not a live one). pro/premium: always ("live").
+    historical/research feed, not a live one). pro/max: always ("live").
 
     Keyed off kickoff, not created_at: predictions are updated in place
     (main.py upserts the same row), so created_at reflects when the fixture
@@ -130,7 +130,7 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
 
 
 def serialize_prediction(prediction: Any, plan: str) -> dict:
-    """Serialize one prediction for a caller on `plan` ('free' | 'pro' | 'premium')."""
+    """Serialize one prediction for a caller on `plan` ('free' | 'pro' | 'max')."""
     usable = _probabilities_usable(prediction)
     tier_visible = _probabilities_visible(prediction, plan)
     probabilities_visible = tier_visible and usable
@@ -161,7 +161,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     if plan == "free":
         return out
 
-    # pro and premium both get this — but only when betting fields are switched on
+    # pro and max both get this — but only when betting fields are switched on
     # (BETTING_FIELDS_ENABLED, default off): the model math is untouched, the
     # fields are simply not served.
     if config.BETTING_FIELDS_ENABLED:
@@ -170,7 +170,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     if plan == "pro":
         return out
 
-    return _add_premium_fields(out, prediction)
+    return _add_max_fields(out, prediction)
 
 
 def _add_betting_fields(out: dict, prediction: Any, usable: bool) -> None:
@@ -206,7 +206,7 @@ def _add_betting_fields(out: dict, prediction: Any, usable: bool) -> None:
     out["kelly_stake_percent"] = prediction.recommended_stake_percent
 
 
-def _add_premium_fields(out: dict, prediction: Any) -> dict:
+def _add_max_fields(out: dict, prediction: Any) -> dict:
     out["model_version"] = MODEL_VERSION
     # Per-prediction feature multipliers (form/H2H/rest/xG/injury) aren't
     # persisted anywhere yet — main.py computes them transiently and

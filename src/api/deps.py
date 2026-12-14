@@ -35,10 +35,10 @@ from src.models import ApiKey, Organization
 
 logger = logging.getLogger(__name__)
 
-_PLAN_RANK = {"free": 0, "pro": 1, "premium": 2}
+_PLAN_RANK = {"free": 0, "pro": 1, "max": 2}
 _PLAN_CACHE_TTL_SECONDS = 60
 
-_DAILY_RATE_LIMITS = {"free": 100, "pro": 10_000, "premium": 100_000}
+_DAILY_RATE_LIMITS = {"free": 100, "pro": 10_000, "max": 100_000}
 # Key TTL outlives one UTC day so a key created just before midnight is still
 # cleaned up automatically, without depending on a second write to set it.
 _RATE_LIMIT_KEY_TTL_SECONDS = 2 * 24 * 60 * 60

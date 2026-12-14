@@ -78,14 +78,14 @@ def test_hash_password_roundtrip() -> None:
 
 
 def test_create_and_decode_access_token_roundtrip() -> None:
-    token = create_access_token(sub="user-1", org="org-1", role="owner", plan="pro")
+    token = create_access_token(sub="user-1", org="org-1", role="owner")
 
     claims = decode_access_token(token)
 
     assert claims["sub"] == "user-1"
     assert claims["org"] == "org-1"
     assert claims["role"] == "owner"
-    assert claims["plan"] == "pro"
+    assert "plan" not in claims  # the plan is read from subscriptions, never a token
     assert claims["typ"] == "access"
     assert "jti" in claims and claims["jti"]
     assert claims["exp"] - claims["iat"] == 15 * 60
@@ -110,7 +110,7 @@ def test_expired_access_token_rejected() -> None:
 
 
 def test_tampered_access_token_signature_rejected() -> None:
-    token = create_access_token(sub="user-1", org="org-1", role="owner", plan="pro")
+    token = create_access_token(sub="user-1", org="org-1", role="owner")
     header, payload, signature = token.split(".")
     tampered_char = "a" if signature[0] != "a" else "b"
     tampered_signature = tampered_char + signature[1:]

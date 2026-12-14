@@ -1,7 +1,7 @@
 """Tests for src/api/serializers.py — the single source of tier-gated fields.
 
 serialize_prediction(prediction, plan) is the ONLY place plan logic lives:
-free/pro/premium each add fields on top of the last, and free additionally
+free/pro/max each add fields on top of the last, and free additionally
 withholds 1X2 probabilities until 24h after kickoff ("delayed 24h").
 """
 
@@ -131,10 +131,10 @@ def test_pro_tier_never_delays_probabilities() -> None:
     assert out["delayed"] is False
 
 
-# --- premium ----------------------------------------------------------------------
+# --- max ----------------------------------------------------------------------
 
 
-def test_premium_tier_adds_model_version_features_and_settlement() -> None:
+def test_max_tier_adds_model_version_features_and_settlement() -> None:
     settled_at = datetime.now(timezone.utc)
     out = serialize_prediction(
         _prediction(
@@ -144,7 +144,7 @@ def test_premium_tier_adds_model_version_features_and_settlement() -> None:
             profit=245.0,
             settled_at=settled_at,
         ),
-        plan="premium",
+        plan="max",
     )
 
     assert out["model_version"] == MODEL_VERSION
@@ -159,26 +159,26 @@ def test_premium_tier_adds_model_version_features_and_settlement() -> None:
     assert "kelly_stake_percent" not in out
 
 
-def test_premium_tier_includes_betting_fields_when_enabled(monkeypatch) -> None:
+def test_max_tier_includes_betting_fields_when_enabled(monkeypatch) -> None:
     monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
-    out = serialize_prediction(_prediction(), plan="premium")
+    out = serialize_prediction(_prediction(), plan="max")
 
     assert "fair_probabilities" in out
     assert "kelly_stake_percent" in out
     assert out["recommended_selection"] == "H"  # stored 'home' is served canonically
 
 
-def test_premium_settlement_reports_the_canonical_code_for_either_stored_form() -> None:
+def test_max_settlement_reports_the_canonical_code_for_either_stored_form() -> None:
     for stored in ("home", "H"):
         out = serialize_prediction(
-            _prediction(result_settled=True, actual_outcome=stored), plan="premium"
+            _prediction(result_settled=True, actual_outcome=stored), plan="max"
         )
         assert out["settlement"]["actual_outcome"] == "H"
 
 
-def test_premium_tier_never_delays_probabilities() -> None:
+def test_max_tier_never_delays_probabilities() -> None:
     future_kickoff = datetime.now(timezone.utc) + timedelta(hours=3)
-    out = serialize_prediction(_prediction(kickoff=future_kickoff), plan="premium")
+    out = serialize_prediction(_prediction(kickoff=future_kickoff), plan="max")
 
     assert out["delayed"] is False
 
@@ -207,7 +207,7 @@ def _finished(actual="home", **overrides):
 
 
 def test_every_tier_gets_score_result_and_whether_the_model_was_right() -> None:
-    for plan in ("free", "pro", "premium"):
+    for plan in ("free", "pro", "max"):
         out = serialize_prediction(_finished("home"), plan=plan)
 
         assert out["score"] == {"home": 2, "away": 1}, plan
@@ -234,14 +234,14 @@ def test_free_and_pro_never_get_was_win_or_profit(monkeypatch) -> None:
             assert "settlement" not in out, plan
 
 
-def test_premium_gets_was_win_and_profit_only_when_betting_fields_are_enabled(
+def test_max_gets_was_win_and_profit_only_when_betting_fields_are_enabled(
     monkeypatch,
 ) -> None:
-    settlement = serialize_prediction(_finished(), plan="premium")["settlement"]
+    settlement = serialize_prediction(_finished(), plan="max")["settlement"]
     assert "was_win" not in settlement and "profit" not in settlement
 
     monkeypatch.setattr("src.config.BETTING_FIELDS_ENABLED", True)
-    settlement = serialize_prediction(_finished(), plan="premium")["settlement"]
+    settlement = serialize_prediction(_finished(), plan="max")["settlement"]
     assert settlement["was_win"] is True
     assert settlement["profit"] is not None
 

@@ -2,9 +2,9 @@
 
 Callers (see conftest.CALLERS). Plan and role are separate axes:
   anonymous     no credential
-  free/pro/premium  role=member in an org on that plan
+  free/pro/max  role=member in an org on that plan
   admin         role=admin in a FREE-plan customer org
-  operator      role=admin in the platform operator's own org (premium)
+  operator      role=admin in the platform operator's own org (max)
   key           valid sk_live_ key of a pro-plan org (role is forced to member)
   key_revoked   sk_live_ key whose revoked_at is set
   key_unknown   well-formed sk_live_ string that was never issued
@@ -29,11 +29,11 @@ import redis as redis_lib
 REPO = Path(__file__).resolve().parents[1]
 
 ALL = [
-    "anonymous", "free", "pro", "premium", "admin", "operator",
+    "anonymous", "free", "pro", "max", "admin", "operator",
     "key", "key_revoked", "key_unknown", "jwt_expired",
 ]  # fmt: skip
 BAD_CREDENTIAL = ["key_revoked", "key_unknown", "jwt_expired"]  # authed routes -> 401
-MEMBER_ROLE = ["free", "pro", "premium", "key"]  # role == member
+MEMBER_ROLE = ["free", "pro", "max", "key"]  # role == member
 MANAGERS = ["admin", "operator"]  # may manage their org
 DENIED_ANON = ["anonymous", *BAD_CREDENTIAL]
 
@@ -77,24 +77,24 @@ MATRIX = [
     # unfitted in tests -> 503; that proves every gate before it passed.
     *_rows(
         "POST", "/predict",
-        {401: DENIED_ANON, 402: ["free", "admin"], 503: ["pro", "premium", "operator", "key"]},
+        {401: DENIED_ANON, 402: ["free", "admin"], 503: ["pro", "max", "operator", "key"]},
         json={"home_team": "Arsenal", "away_team": "Chelsea"},
     ),  # fmt: skip
     # /model/refit: platform operator only. A customer's owner/admin is refused.
     # operator passes the gates, then the empty test DB gives 422 (nothing to fit).
     *_rows(
         "POST", "/model/refit",
-        {401: DENIED_ANON, 403: ["free", "pro", "premium", "admin", "key"], 422: ["operator"]},
+        {401: DENIED_ANON, 403: ["free", "pro", "max", "admin", "key"], 422: ["operator"]},
     ),  # fmt: skip
     # /v1/admin: platform operator only, same gate as /model/refit.
     *_rows(
         "GET", "/v1/admin/debug/client-ip",
-        {401: DENIED_ANON, 403: ["free", "pro", "premium", "admin", "key"], 200: ["operator"]},
+        {401: DENIED_ANON, 403: ["free", "pro", "max", "admin", "key"], 200: ["operator"]},
     ),  # fmt: skip
     # --- /v1/auth
     *_rows(
         "GET", "/v1/auth/me",
-        {401: DENIED_ANON, 403: ["key"], 200: ["free", "pro", "premium", "admin", "operator"]},
+        {401: DENIED_ANON, 403: ["key"], 200: ["free", "pro", "max", "admin", "operator"]},
     ),  # fmt: skip
     # public: no credential is read, so even a bad one is ignored -> body validation 422
     *_rows("POST", "/v1/auth/register", {422: ALL}, json={}),
@@ -674,7 +674,7 @@ def _operator_org_token(client, auth_headers, role, *, uppercase_claim=False):
         session.commit()
         user_id = str(user.id)
     claim = org_id.upper() if uppercase_claim else org_id
-    token = create_access_token(sub=user_id, org=claim, role=role, plan="premium")
+    token = create_access_token(sub=user_id, org=claim, role=role)
     return {"Authorization": f"Bearer {token}"}
 
 

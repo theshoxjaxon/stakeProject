@@ -62,10 +62,10 @@ def _compile_jsonb_sqlite(element, compiler, **kw):
 CALLERS = {
     "free": ("free", "member", False),
     "pro": ("pro", "member", False),
-    "premium": ("premium", "member", False),
+    "max": ("max", "member", False),
     "admin": ("free", "admin", False),
     "owner": ("free", "owner", False),
-    "operator": ("premium", "admin", True),  # admin of the platform operator's org
+    "operator": ("max", "admin", True),  # admin of the platform operator's org
     "jwt_expired": (
         "pro",
         "member",
@@ -206,7 +206,7 @@ def auth_headers(client, monkeypatch):
                 )  # fmt: skip
             else:
                 token = create_access_token(
-                    sub=str(user.id), org=str(org.id), role=role, plan=plan
+                    sub=str(user.id), org=str(org.id), role=role
                 )
         return {"Authorization": f"Bearer {token}"}
 
