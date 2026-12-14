@@ -10,3 +10,6 @@ error.log
 *.save
 
 .DS_Store
+
+# football-data.co.uk CSV cache (src/football_data.py downloads these)
+data/football_data/

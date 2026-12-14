@@ -1,0 +1,81 @@
+division,football_data_name,odds_api_name,status
+D1,Augsburg,Augsburg,exact
+D1,Bayern Munich,Bayern Munich,exact
+D1,Bochum,VfL Bochum,historical_only
+D1,Darmstadt,Darmstadt 98,historical_only
+D1,Dortmund,Borussia Dortmund,rule
+D1,Ein Frankfurt,Eintracht Frankfurt,rule
+D1,Elversberg,Elversberg,exact
+D1,FC Koln,1. FC Köln,exact
+D1,Freiburg,SC Freiburg,exact
+D1,Hamburg,Hamburger SV,rule
+D1,Heidenheim,1. FC Heidenheim,historical_only
+D1,Hoffenheim,TSG Hoffenheim,exact
+D1,Holstein Kiel,Holstein Kiel,historical_only
+D1,Leverkusen,Bayer Leverkusen,rule
+D1,M'gladbach,Borussia Monchengladbach,manual
+D1,Mainz,FSV Mainz 05,rule
+D1,Paderborn,SC Paderborn,exact
+D1,RB Leipzig,RB Leipzig,exact
+D1,Schalke 04,FC Schalke 04,exact
+D1,St Pauli,FC St. Pauli,historical_only
+D1,Stuttgart,VfB Stuttgart,exact
+D1,Union Berlin,Union Berlin,exact
+D1,Werder Bremen,Werder Bremen,exact
+D1,Wolfsburg,VfL Wolfsburg,historical_only
+E0,Arsenal,Arsenal,exact
+E0,Aston Villa,Aston Villa,exact
+E0,Bournemouth,Bournemouth,exact
+E0,Brentford,Brentford,exact
+E0,Brighton,Brighton and Hove Albion,rule
+E0,Burnley,Burnley,historical_only
+E0,Chelsea,Chelsea,exact
+E0,Coventry,Coventry City,rule
+E0,Crystal Palace,Crystal Palace,exact
+E0,Everton,Everton,exact
+E0,Fulham,Fulham,exact
+E0,Hull,Hull City,rule
+E0,Ipswich,Ipswich Town,rule
+E0,Leeds,Leeds United,rule
+E0,Leicester,Leicester City,historical_only
+E0,Liverpool,Liverpool,exact
+E0,Luton,Luton Town,historical_only
+E0,Man City,Manchester City,manual
+E0,Man United,Manchester United,manual
+E0,Newcastle,Newcastle United,rule
+E0,Nott'm Forest,Nottingham Forest,rule
+E0,Sheffield United,Sheffield United,historical_only
+E0,Southampton,Southampton,historical_only
+E0,Sunderland,Sunderland,exact
+E0,Tottenham,Tottenham Hotspur,rule
+E0,West Ham,West Ham United,historical_only
+E0,Wolves,Wolverhampton Wanderers,historical_only
+SP1,Alaves,Alavés,exact
+SP1,Almeria,Almería,historical_only
+SP1,Ath Bilbao,Athletic Bilbao,rule
+SP1,Ath Madrid,Atlético Madrid,manual
+SP1,Barcelona,Barcelona,exact
+SP1,Betis,Real Betis,exact
+SP1,Cadiz,Cádiz,historical_only
+SP1,Celta,Celta Vigo,rule
+SP1,Elche,Elche CF,exact
+SP1,Espanol,Espanyol,rule
+SP1,Getafe,Getafe,exact
+SP1,Girona,Girona,historical_only
+SP1,Granada,Granada,historical_only
+SP1,La Coruna,Deportivo La Coruña,rule
+SP1,Las Palmas,Las Palmas,historical_only
+SP1,Leganes,Leganés,historical_only
+SP1,Levante,Levante,exact
+SP1,Malaga,Málaga,exact
+SP1,Mallorca,Mallorca,historical_only
+SP1,Osasuna,CA Osasuna,exact
+SP1,Oviedo,Real Oviedo,historical_only
+SP1,Real Madrid,Real Madrid,exact
+SP1,Santander,Real Racing Club de Santander,rule
+SP1,Sevilla,Sevilla,exact
+SP1,Sociedad,Real Sociedad,exact
+SP1,Valencia,Valencia,exact
+SP1,Valladolid,Real Valladolid,historical_only
+SP1,Vallecano,Rayo Vallecano,rule
+SP1,Villarreal,Villarreal,exact

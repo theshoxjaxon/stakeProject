@@ -98,6 +98,7 @@ venv/bin/python -m uvicorn src.api:app --reload   # REST API on :8000 (frontend 
 venv/bin/python view_predictions.py               # dashboard of saved predictions
 venv/bin/python -m src.settle_cycle               # fetch last-3-days scores, then settle (cron this daily)
 venv/bin/python -m src.settle_bets                # settle only, from scores already stored (no API calls)
+venv/bin/python -m src.football_data load --dry-run   # historical results + closing odds (football-data.co.uk, 0 credits); drop --dry-run to write
 venv/bin/python -m src.accountant                 # ROI / win-rate report
 venv/bin/python update_results.py                 # legacy result updater (Bet rows)
 venv/bin/python -m pytest                         # test suite
@@ -110,6 +111,19 @@ step as `python -m src.settle_cycle`, then refits and predicts), or run
 `-m src.accountant` then reports ROI. Predictions whose kickoff is more than
 `SCORES_DAYS_FROM` (3) days old with no stored score cannot be settled from The
 Odds API any more; the cycle logs how many, rather than skipping them silently.
+
+---
+
+### Historical data (football-data.co.uk)
+
+`python -m src.football_data load` downloads (and caches in `data/football_data/`, git-ignored)
+the EPL / La Liga / Bundesliga CSVs for seasons 2023/24–2026/27 and upserts the matches with
+final scores plus market-average closing 1X2 odds (bookmaker `football-data:AvgC`). It costs no
+Odds API credits. Team names are translated through `src/data/team_aliases.csv`; a name missing
+from it stops the load and is listed (`--allow-unmapped` skips just those rows and reports them).
+Re-running updates in place (deterministic `fd_…` ids), and a fixture the Odds API already stored
+is updated, not duplicated. `--dry-run` runs everything and rolls back. Kickoff times in the CSVs
+are UK local time and are stored as UTC.
 
 ---
 
