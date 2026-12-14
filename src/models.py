@@ -130,6 +130,15 @@ class Prediction(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False, index=True
     )
+    # Time of the last write to this row (re-prediction before kickoff, settlement). UTC like
+    # created_at; the server default covers raw inserts. Lets "changed after kickoff?" be audited.
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
 
     # Denormalized copies of Match.date / Match.sport_key — lets the "today's
     # predictions" query hit a single index instead of joining matches.

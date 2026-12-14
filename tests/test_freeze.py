@@ -109,3 +109,54 @@ def test_a_prediction_before_kickoff_is_still_written(session, monkeypatch) -> N
         .home_prob
         == 0.5
     )
+
+
+def test_a_refused_write_leaves_the_probabilities_and_updated_at_untouched(
+    session, monkeypatch
+) -> None:
+    import main
+
+    monkeypatch.setattr(main, "utc_now", lambda: NOW.replace(tzinfo=timezone.utc))
+    started = _prediction_row(session, NOW - timedelta(minutes=5), prob=0.2)
+    row = session.scalars(
+        select(Prediction).where(Prediction.match_id == started.id)
+    ).one()
+    last_write = datetime(2026, 5, 31, 9, 30)
+    row.updated_at = last_write
+    session.commit()
+
+    assert main._upsert_prediction(session, started, **VALUES) is False
+    session.commit()
+    session.refresh(row)
+
+    assert (row.home_prob, row.draw_prob, row.away_prob) == (0.2, 0.2, 0.2)
+    assert row.updated_at == last_write
+
+
+def test_an_allowed_write_before_kickoff_advances_updated_at(
+    session, monkeypatch
+) -> None:
+    import main
+
+    monkeypatch.setattr(main, "utc_now", lambda: NOW.replace(tzinfo=timezone.utc))
+    upcoming = _prediction_row(session, NOW + timedelta(hours=3), prob=0.2)
+    row = session.scalars(
+        select(Prediction).where(Prediction.match_id == upcoming.id)
+    ).one()
+    last_write = datetime(2026, 5, 31, 9, 30)
+    row.updated_at = last_write
+    session.commit()
+
+    assert main._upsert_prediction(session, upcoming, **VALUES) is True
+    session.commit()
+    session.refresh(row)
+
+    assert row.home_prob == 0.5 and row.updated_at > last_write
+
+
+def test_a_new_row_gets_updated_at(session) -> None:
+    row = _prediction_row(session, NOW + timedelta(hours=3))
+    stored = session.scalars(
+        select(Prediction).where(Prediction.match_id == row.id)
+    ).one()
+    assert stored.updated_at is not None

@@ -277,8 +277,9 @@ Every displayed match gets exactly **one live `Prediction` row** (the
 unsettled row for that match is updated in place on re-runs, so re-running
 `main.py` never duplicates). **Predictions are frozen at kickoff:** `main.py` neither
 inserts nor updates a prediction once the match's kickoff has passed, even if a long
-run crosses it (`_has_kicked_off`). The table has no `updated_at`, so a past
-overwrite cannot be audited from the data. `src/settle_bets.py` later compares the
+run crosses it (`_has_kicked_off`). `predictions.updated_at` is the time of the last write to
+the row, so a change after `kickoff` is auditable (rows that predate the `d4e8f1a2b3c5`
+migration carry their `created_at`). `src/settle_bets.py` later compares the
 recommendation with the final score and writes win/loss + profit.
 
 **Outcome codes.** `predictions.recommended_selection`, `predictions.actual_outcome`
@@ -510,7 +511,7 @@ ORM models in `src/models.py`; Alembic migrations in `alembic/versions/`.
 | `odds` | one row per (match, bookmaker), updated in place with latest 1X2 line |
 | `teams` | team registry + legacy `current_elo` |
 | `team_ratings` | Elo + fitted attack/defence strengths |
-| `predictions` | one live row per match: model probs, market snapshot, fair probs, edges, recommendation, stake, settlement outcome |
+| `predictions` | one live row per match (`created_at`, `updated_at`): model probs, market snapshot, fair probs, edges, recommendation, stake, settlement outcome |
 | `bets` | optional actual-bet tracking (legacy flow via `prediction_saver`) |
 | `match_advanced` | per-match xG (FBref) |
 | `team_stats` | rolling aggregates cache |
