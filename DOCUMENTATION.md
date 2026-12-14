@@ -375,7 +375,9 @@ no plan receives `fair_probabilities`, `edge_percent`, `recommended_selection`,
 Set it to `true` to give pro and premium those fields again; free never gets them.
 
 The GoalEngine is fitted **once at startup** (lifespan hook) and shared across
-requests; `/model/refit` refreshes it after new data lands. If the startup fit
+requests; `/model/refit` refreshes it after new data lands (it fits a fresh engine and
+swaps it in only on success: a failed refit returns **503** "Model refit failed" and the
+previous model keeps serving; no data to fit on is still **422**). If the startup fit
 fails for any reason the server still boots: the error is logged, `/predict`
 returns 503 "model not ready", and everything that serves stored predictions
 (`/upcoming`, `/history`, `/v1/predictions/*`) keeps working. CORS allows exactly

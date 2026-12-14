@@ -441,16 +441,28 @@ def refit_model(
     model parameters. The updated engine is immediately live for subsequent
     `/predict` requests.
     """
-    ge: GoalEngine = request.app.state.goal_engine
+    # Fit a fresh engine and swap it in only on success, so a failed refit
+    # (DB error while saving, a diverging optimiser, ...) leaves the previous
+    # engine serving, exactly as a failed startup fit leaves the API up.
+    candidate = GoalEngine()
     try:
-        ge.fit_from_matches(db)
-    except RuntimeError as exc:
+        candidate.fit_from_matches(db)
+    except RuntimeError as exc:  # nothing to fit on: a data problem, not a crash
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    except Exception as exc:  # noqa: BLE001 — never lose the working model to a bad refit
+        logger.error(
+            "GoalEngine refit FAILED; keeping the previous model.", exc_info=True
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Model refit failed (see the server log); the previous model is still serving.",
+        ) from exc
 
+    request.app.state.goal_engine = candidate
     return RefitResponse(
-        teams_fitted=len(ge.teams),
-        message=f"Model re-fitted on {len(ge.teams)} teams.",
+        teams_fitted=len(candidate.teams),
+        message=f"Model re-fitted on {len(candidate.teams)} teams.",
     )
