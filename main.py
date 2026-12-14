@@ -33,7 +33,7 @@ from src.match_queries import matches_for_prediction, utc_now
 from src.models import Match, Odds, Prediction
 from src.numeric import py_float
 from src.poisson_model import GoalEngine
-from src.team_history import completed_match_counts
+from src.team_history import completed_match_counts, drifting_teams, summary_line
 from src.settle_cycle import run_settle_cycle
 from src.tournaments import sport_title
 from src.value_detector import ValueQuant
@@ -279,6 +279,14 @@ def run_pipeline() -> None:
         session.commit()
         logger.info("Elo ratings rebuilt from all completed matches: %s team(s).", rated)
 
+        history = completed_match_counts(session)
+        drift = drifting_teams(session, config.MIN_TEAM_MATCHES, counts=history)
+        for d in drift:
+            logger.warning(
+                "Team-name drift: %s: %r has no alias row and only %s completed match(es).",
+                d.league, d.team, d.completed,
+            )  # fmt: skip
+
         goal_engine = GoalEngine()
         if config.MODEL_PATH == "dc":
             try:
@@ -320,7 +328,6 @@ def run_pipeline() -> None:
             )
             logger.info("-" * 96)
 
-        history = completed_match_counts(session)
         hidden: dict[str, list[str]] = {}  # team below MIN_TEAM_MATCHES -> the fixtures it hides
 
         for m in matches:
@@ -508,6 +515,9 @@ def run_pipeline() -> None:
                 "Skipped %s upcoming match(es) with no usable 1X2 odds in DB.",
                 skipped_no_odds,
             )
+        (logger.warning if drift else logger.info)(
+            summary_line(drift, config.MIN_TEAM_MATCHES)
+        )
         if hidden:
             logger.warning(
                 "Hid %s upcoming match(es): a team has fewer than %s completed matches.",

@@ -100,10 +100,16 @@ venv/bin/python -m src.settle_cycle               # fetch last-3-days scores, th
 venv/bin/python -m src.settle_bets                # settle only, from scores already stored (no API calls)
 venv/bin/python -m src.backtest --eval-from 2025-07-01  # walk-forward backtest -> reports/backtest_<date>.md (needs the football-data CSVs)
 venv/bin/python -m src.football_data load --dry-run   # historical results + closing odds (football-data.co.uk, 0 credits); drop --dry-run to write
+venv/bin/python -m src.team_history                # team-name drift: Odds API names with no alias row and < MIN_TEAM_MATCHES matches (main.py logs the same)
 venv/bin/python -m src.accountant                 # ROI / win-rate report
 venv/bin/python update_results.py                 # legacy result updater (Bet rows)
 venv/bin/python -m pytest                         # test suite
 ```
+
+**Team-name drift.** Every `main.py` run logs a WARNING (league and name) for each Odds API team
+name that has no row in `src/data/team_aliases.csv` and fewer than `MIN_TEAM_MATCHES` completed
+matches, and repeats the count in its final output. Such a team's fixtures are hidden until an alias
+row is added and the history reloaded. `python -m src.team_history` prints the same report.
 
 Daily loop: run `main.py` once a day (it fetches odds, then runs the same settle
 step as `python -m src.settle_cycle`, then refits and predicts), or run

@@ -290,3 +290,33 @@ def test_a_fixture_with_a_team_below_min_team_matches_is_hidden_and_its_stale_ro
     assert "thin-home: 1 completed match(es), hides 1 fixture(s)" in log
     assert "thin-away: 1 completed match(es), hides 1 fixture(s)" in log
     assert "ok-home" not in log
+
+
+def test_the_pipeline_warns_about_each_drifting_name_and_summarises_it(
+    engine, monkeypatch, caplog
+) -> None:
+    with Session(engine) as session:
+        _seed(session, "x")  # teams x-home / x-away: no alias row, no history
+        session.commit()
+
+    with caplog.at_level(logging.INFO):
+        _run_pipeline(monkeypatch, engine, nan_for="zzz", min_matches=3)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "soccer_epl" in w and "'x-home'" in w and "no alias row" in w for w in warnings
+    )
+    assert any("soccer_epl" in w and "'x-away'" in w for w in warnings)
+    assert any(w.startswith("Team-name drift: 2 Odds API name(s)") for w in warnings)
+
+
+def test_a_clean_run_reports_no_drift(engine, monkeypatch, caplog) -> None:
+    with Session(engine) as session:
+        _seed(session, "x")
+        session.commit()
+
+    with caplog.at_level(logging.INFO):
+        _run_pipeline(monkeypatch, engine, nan_for="zzz", min_matches=0)
+
+    assert "Team-name drift: none." in caplog.text
+    assert not [r for r in caplog.records if "no alias row" in r.getMessage()]
