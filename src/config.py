@@ -84,8 +84,8 @@ MODEL_TEMPERATURE = _float("MODEL_TEMPERATURE", "1.147")
 if MODEL_TEMPERATURE <= 0:
     raise ValueError("MODEL_TEMPERATURE must be positive")
 
-# A team needs this many completed matches in the fit before a prediction involving
-# it is trusted. Used by the backtest; the serving rule is wired separately.
+# A team needs this many completed matches before a forecast involving it is published:
+# main.py stores none for such a fixture, and the backtest scores the same population.
 MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")  # fewer completed matches: no forecast is published
 
 # Proxies in front of the app that each APPEND to X-Forwarded-For. The client
