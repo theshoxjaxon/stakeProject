@@ -128,7 +128,7 @@ def _seed(session, key, *, prob=None):
         )  # fmt: skip
 
 
-def _run_pipeline(monkeypatch, engine, nan_for, path="dc"):
+def _run_pipeline(monkeypatch, engine, nan_for, path="dc", now=None):
     import main
 
     def predict_match(self, home, away, session=None, kickoff=None, use_features=True):
@@ -137,6 +137,8 @@ def _run_pipeline(monkeypatch, engine, nan_for, path="dc"):
         return np.full((6, 6), 1 / 36), 0.4, 0.3, 0.3, 0.5, 0.5
 
     monkeypatch.setattr("src.config.MODEL_PATH", path)
+    if now is not None:
+        monkeypatch.setattr(main, "utc_now", lambda: now)
     monkeypatch.setattr(main, "init_db", lambda *_a, **_k: None)
     monkeypatch.setattr(main, "get_engine", lambda *_a, **_k: engine)
     monkeypatch.setattr(main, "_db_is_empty", lambda: False)
@@ -216,6 +218,22 @@ def test_the_pipeline_never_deletes_a_settled_prediction(engine, monkeypatch) ->
 
     with Session(engine) as session:
         assert session.scalar(select(Prediction.id).where(Prediction.match_id == "bad"))
+
+
+def test_a_run_that_crosses_kickoff_leaves_that_prediction_untouched(
+    engine, monkeypatch
+) -> None:
+    """The match was upcoming when the run began; by the time the loop reaches it, it has started."""
+    with Session(engine) as session:
+        _seed(session, "late", prob=0.2)
+        session.commit()
+    after_kickoff = datetime.now(timezone.utc) + timedelta(days=3)
+
+    _run_pipeline(monkeypatch, engine, nan_for="zzz", now=after_kickoff)
+
+    with Session(engine) as session:
+        row = session.scalars(select(Prediction)).one()
+    assert (row.home_prob, row.draw_prob, row.away_prob) == (0.2, 0.2, 0.2)
 
 
 def test_the_elo_pipeline_rebuilds_ratings_then_predicts_without_fitting(

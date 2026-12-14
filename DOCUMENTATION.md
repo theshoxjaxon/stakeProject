@@ -275,7 +275,10 @@ have data (xG requires the opt-in FBref sync).
 
 Every displayed match gets exactly **one live `Prediction` row** (the
 unsettled row for that match is updated in place on re-runs, so re-running
-`main.py` never duplicates). `src/settle_bets.py` later compares the
+`main.py` never duplicates). **Predictions are frozen at kickoff:** `main.py` neither
+inserts nor updates a prediction once the match's kickoff has passed, even if a long
+run crosses it (`_has_kicked_off`). The table has no `updated_at`, so a past
+overwrite cannot be audited from the data. `src/settle_bets.py` later compares the
 recommendation with the final score and writes win/loss + profit.
 
 **Outcome codes.** `predictions.recommended_selection`, `predictions.actual_outcome`

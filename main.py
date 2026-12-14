@@ -29,7 +29,7 @@ from src.config import (
 from src.database import get_engine, init_db
 from src.fetch_data import run_update_cycle
 from src.logger import get_logger
-from src.match_queries import matches_for_prediction
+from src.match_queries import matches_for_prediction, utc_now
 from src.models import Match, Odds, Prediction
 from src.numeric import py_float
 from src.poisson_model import GoalEngine
@@ -146,6 +146,13 @@ def _probs_are_finite(probs: dict[str, float]) -> bool:
     return all(math.isfinite(float(p)) for p in probs.values())
 
 
+def _has_kicked_off(match: Match, now: datetime | None = None) -> bool:
+    """True once the match's kickoff has passed: its prediction is frozen from then on."""
+    now = (now or utc_now()).replace(tzinfo=None)
+    kickoff = match.date.replace(tzinfo=None) if match.date.tzinfo else match.date
+    return kickoff <= now
+
+
 def _discard_unpublishable_prediction(session: Session, match_id: str) -> bool:
     """Delete the live (unsettled) prediction of a match that can no longer be predicted.
 
@@ -171,8 +178,19 @@ def _upsert_prediction(
     edges: dict[str, float | None],
     recommended_side: str | None,
     stake_percent: float,
-) -> None:
-    """One live Prediction row per match: update the unsettled one or insert."""
+) -> bool:
+    """One live Prediction row per match: update the unsettled one or insert.
+
+    Predictions are frozen at kickoff: once a match has started nothing is written
+    (the pipeline would otherwise rewrite a "pre-match" forecast with in-play knowledge
+    if a long run crossed a kickoff). Returns False when the write was refused.
+    """
+    if _has_kicked_off(match):
+        logger.warning(
+            "Not writing a prediction for %s vs %s (match %s): it has kicked off.",
+            match.home_team, match.away_team, match.id,
+        )
+        return False
     existing = session.execute(
         select(Prediction)
         .where(Prediction.match_id == match.id, Prediction.result_settled.is_(False))
@@ -206,6 +224,7 @@ def _upsert_prediction(
             setattr(existing, key, val)
     else:
         session.add(Prediction(match_id=match.id, **values))
+    return True
 
 
 def run_pipeline() -> None:
@@ -276,6 +295,7 @@ def run_pipeline() -> None:
         quant = ValueQuant()
         skipped_no_odds = 0
         skipped_unusable = 0
+        skipped_started = 0
         shown = 0
         value_bets = 0
         ai_consecutive_errors = 0
@@ -300,6 +320,9 @@ def run_pipeline() -> None:
             logger.info("-" * 96)
 
         for m in matches:
+            if _has_kicked_off(m):  # a long run can cross a kickoff: freeze, don't update
+                skipped_started += 1
+                continue
             odds_row = _get_latest_odds(session, m.id)
             if odds_row is None:
                 skipped_no_odds += 1
@@ -473,6 +496,11 @@ def run_pipeline() -> None:
             logger.info(
                 "Skipped %s upcoming match(es) with no usable 1X2 odds in DB.",
                 skipped_no_odds,
+            )
+        if skipped_started:
+            logger.info(
+                "Left %s match(es) alone: kickoff passed during the run (predictions are frozen).",
+                skipped_started,
             )
         if skipped_unusable:
             logger.warning(
