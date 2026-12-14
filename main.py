@@ -9,6 +9,7 @@ Prediction row per match → print the value table.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 
 import numpy as np
@@ -139,6 +140,27 @@ def _consult_ai_advisor(
     return "error", None, reasoning
 
 
+def _probs_are_finite(probs: dict[str, float]) -> bool:
+    """False when any 1X2 probability is NaN/inf (e.g. a diverged fit underflowing the matrix)."""
+    return all(math.isfinite(float(p)) for p in probs.values())
+
+
+def _discard_unpublishable_prediction(session: Session, match_id: str) -> bool:
+    """Delete the live (unsettled) prediction of a match that can no longer be predicted.
+
+    A row stored by an earlier run with unusable probabilities must not linger:
+    the pipeline is what cleans it up. Settled rows are history and never touched.
+    """
+    stale = session.execute(
+        select(Prediction).where(
+            Prediction.match_id == match_id, Prediction.result_settled.is_(False)
+        )
+    ).scalars().all()
+    for row in stale:
+        session.delete(row)
+    return bool(stale)
+
+
 def _upsert_prediction(
     session: Session,
     match: Match,
@@ -243,6 +265,7 @@ def run_pipeline() -> None:
 
         quant = ValueQuant()
         skipped_no_odds = 0
+        skipped_unusable = 0
         shown = 0
         value_bets = 0
         ai_consecutive_errors = 0
@@ -288,6 +311,16 @@ def run_pipeline() -> None:
                 continue
 
             probs = {"H": p_h, "D": p_d, "A": p_a}
+            if not _probs_are_finite(probs):
+                removed = _discard_unpublishable_prediction(session, m.id)
+                skipped_unusable += 1
+                logger.warning(
+                    "Skipping %s vs %s (match %s): the model produced non-finite "
+                    "probabilities, so no prediction is stored%s.",
+                    m.home_team, m.away_team, m.id,
+                    " and its stale stored prediction was removed" if removed else "",
+                )
+                continue
             market = {"H": h_odds, "D": d_odds, "A": a_odds}
             fair_odds = quant.remove_margin([h_odds, d_odds, a_odds])
             fair_probs: dict[str, float | None] = {}
@@ -428,6 +461,11 @@ def run_pipeline() -> None:
             logger.info(
                 "Skipped %s upcoming match(es) with no usable 1X2 odds in DB.",
                 skipped_no_odds,
+            )
+        if skipped_unusable:
+            logger.warning(
+                "Skipped %s match(es) whose model probabilities were not finite.",
+                skipped_unusable,
             )
         logger.info(
             "Listed %s match(es); %s bet recommendation(s) above the %.1f%% edge threshold.",

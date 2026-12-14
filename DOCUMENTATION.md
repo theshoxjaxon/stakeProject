@@ -362,6 +362,13 @@ betting fields: premium-only, and only served when `BETTING_FIELDS_ENABLED` is o
 the predicted outcome and probability only once the 24h probability delay is over.
 `/health` was removed — use `/healthz`.
 
+**Unusable predictions.** A prediction whose probabilities are NaN/inf (a diverged fit)
+is never stored: `main.py` logs it, skips the match and removes the stale unsettled row it
+finds. If such a row exists anyway, every tier gets `probabilities`, `predicted_outcome`,
+`predicted_probability` and `prediction_correct` as `null` and
+`unavailable_reason: "invalid_probabilities"` (`null` for a normal row); the real score and
+`result` are still served.
+
 **Betting fields are off at launch.** With `BETTING_FIELDS_ENABLED` unset/`false`
 no plan receives `fair_probabilities`, `edge_percent`, `recommended_selection`,
 `kelly_stake_percent` or (premium's `settlement`) `was_win` / `profit` (the model math is unchanged; they are simply not served).

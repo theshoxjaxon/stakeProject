@@ -30,6 +30,7 @@ never touches a session or does its own lazy loading, by design.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -42,10 +43,25 @@ MODEL_VERSION = "dixon-coles-v1"
 
 _FREE_TIER_DELAY = timedelta(hours=24)
 
+# `unavailable_reason` values: why a row carries no published pick (null otherwise).
+INVALID_PROBABILITIES = "invalid_probabilities"
+
 
 def _as_utc(dt: datetime) -> datetime:
     """Normalize to aware UTC (naive DateTime columns are stored as UTC)."""
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _probabilities_usable(prediction: Any) -> bool:
+    """True only when all three 1X2 probabilities are finite numbers.
+
+    A row with NaN/inf/missing probabilities (a diverged fit) is "no prediction":
+    never serve its numbers, and never derive a pick from them.
+    """
+    return all(
+        isinstance(p, (int, float)) and math.isfinite(p)
+        for p in (prediction.home_prob, prediction.draw_prob, prediction.away_prob)
+    )
 
 
 def _probabilities_visible(prediction: Any, plan: str) -> bool:
@@ -115,7 +131,9 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
 
 def serialize_prediction(prediction: Any, plan: str) -> dict:
     """Serialize one prediction for a caller on `plan` ('free' | 'pro' | 'premium')."""
-    probabilities_visible = _probabilities_visible(prediction, plan)
+    usable = _probabilities_usable(prediction)
+    tier_visible = _probabilities_visible(prediction, plan)
+    probabilities_visible = tier_visible and usable
 
     out: dict = {
         "id": prediction.id,
@@ -135,7 +153,8 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
             if probabilities_visible
             else None
         ),
-        "delayed": not probabilities_visible,
+        "delayed": not tier_visible,
+        "unavailable_reason": None if usable else INVALID_PROBABILITIES,
         **_result_fields(prediction, probabilities_visible),
     }
 
@@ -146,7 +165,7 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     # (BETTING_FIELDS_ENABLED, default off): the model math is untouched, the
     # fields are simply not served.
     if config.BETTING_FIELDS_ENABLED:
-        _add_betting_fields(out, prediction)
+        _add_betting_fields(out, prediction, usable)
 
     if plan == "pro":
         return out
@@ -154,7 +173,13 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
     return _add_premium_fields(out, prediction)
 
 
-def _add_betting_fields(out: dict, prediction: Any) -> None:
+def _add_betting_fields(out: dict, prediction: Any, usable: bool) -> None:
+    if not usable:  # same rule as the probabilities: no prediction, no betting advice
+        out["fair_probabilities"] = None
+        out["edge_percent"] = None
+        out["recommended_selection"] = None
+        out["kelly_stake_percent"] = None
+        return
     out["fair_probabilities"] = {
         "home": 1.0 / prediction.fair_home if prediction.fair_home else None,
         "draw": 1.0 / prediction.fair_draw if prediction.fair_draw else None,
