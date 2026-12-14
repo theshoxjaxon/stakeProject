@@ -28,6 +28,8 @@ from src.numeric import py_float
 logger = logging.getLogger(__name__)
 
 MATRIX_SIZE = 6  # Set to 6x6 to align with main.py pipeline expectations
+RHO_BOUND = 0.19  # rho is bounded inside the optimiser, so the stored rho IS the optimised one
+SLSQP_MAXITER = 2000  # SLSQP's default of 100 stopped ~16% of weekly refits (see backtest report)
 
 
 def dixon_coles_tau(x: int, y: int, lam: float, mu: float, rho: float) -> float:
@@ -128,6 +130,8 @@ class GoalEngine:
             args=(matches_df, self.teams),
             constraints=constraints,
             method='SLSQP',
+            bounds=[(None, None)] * (2 * num_teams + 1) + [(-RHO_BOUND, RHO_BOUND)],
+            options={"maxiter": SLSQP_MAXITER},
         )
 
         if not res.success:
@@ -144,7 +148,7 @@ class GoalEngine:
         self.attack_params = {team: opt_params[team_map[team]] for team in self.teams}
         self.defence_params = {team: opt_params[num_teams + team_map[team]] for team in self.teams}
         self.home_advantage = opt_params[2 * num_teams]
-        self.rho = np.clip(opt_params[2 * num_teams + 1], -0.19, 0.19)
+        self.rho = float(opt_params[2 * num_teams + 1])
         
         self._save_parameters(session)
 

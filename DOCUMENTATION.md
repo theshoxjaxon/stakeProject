@@ -207,10 +207,12 @@ bookmaker line ──▶ remove_margin() ──▶ fair probs ──▶ edge ─
 The core is the Dixon-Coles (1997) extension of the independent-Poisson model:
 
 - Each team gets an **attack** and **defence** parameter, estimated jointly by
-  **maximum likelihood** (SLSQP with a sum-to-zero attack constraint).
+  **maximum likelihood** (SLSQP with a sum-to-zero attack constraint, iteration cap
+  2000; the default of 100 stopped 8 of 51 weekly refits short).
 - A global **home advantage** term is added to the home side's log-λ.
 - The **ρ (rho)** parameter corrects the well-known Poisson bias on low-scoring
-  results (0-0, 1-0, 0-1, 1-1) — Poisson underestimates draws.
+  results (0-0, 1-0, 0-1, 1-1) — Poisson underestimates draws. It is bounded to ±0.19
+  inside the optimiser, so the stored ρ is the optimised one.
 
 Expected goals for a fixture:
 
