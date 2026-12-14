@@ -71,6 +71,53 @@ DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 # src/api/serializers.py, the only place tier logic lives.
 BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
 
+# What each plan includes — the ONLY place plan names meet capabilities. Code gates on
+# these keys, never on a plan name (src/billing/entitlements.py), so a plan's contents
+# can change here without touching a router.
+#   leagues           "one" (the league the user picked) or "all"
+#   requests_per_day  daily API quota per organisation
+#   delay_hours       hours after kickoff before probabilities show (0 = live)
+#   deep_stats        model_version + the settlement block
+#   betting_fields    fair odds / edge / kelly, still behind BETTING_FIELDS_ENABLED
+#   ai_preview        None, or "full"; no preview data exists yet, so nothing is served
+#   api_keys          may create API keys
+#   early_hours       exposed in /me but NOT enforced yet.
+#   TODO(early_access): decide the baseline publish window, then gate on this; until then
+#   it must not be advertised.
+PLAN_ORDER = ("free", "pro", "max")  # lowest to highest
+ENTITLEMENTS = {
+    "free": {
+        "leagues": "one",
+        "requests_per_day": 100,
+        "delay_hours": 0,
+        "deep_stats": False,
+        "betting_fields": False,
+        "ai_preview": None,
+        "api_keys": False,
+        "early_hours": 0,
+    },
+    "pro": {
+        "leagues": "all",
+        "requests_per_day": 10_000,
+        "delay_hours": 0,
+        "deep_stats": False,
+        "betting_fields": True,
+        "ai_preview": "full",
+        "api_keys": False,
+        "early_hours": 24,
+    },
+    "max": {
+        "leagues": "all",
+        "requests_per_day": 100_000,
+        "delay_hours": 0,
+        "deep_stats": True,
+        "betting_fields": True,
+        "ai_preview": "full",
+        "api_keys": True,
+        "early_hours": 48,
+    },
+}
+
 # Which model produces the served 1X2 probabilities (main.py and /predict):
 #   elo  Elo -> expected goals -> independent Poisson (src/predict.py). Default.
 #   dc   the fitted Dixon-Coles engine (src/poisson_model.py); the challenger.
