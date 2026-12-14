@@ -71,6 +71,10 @@ DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 # src/api/serializers.py, the only place tier logic lives.
 BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
 
+# A team needs this many completed matches in the fit before a prediction involving
+# it is trusted. Used by the backtest; the serving rule is wired separately.
+MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")
+
 # Proxies in front of the app that each APPEND to X-Forwarded-For. The client
 # is the entry that many hops from the RIGHT (the left side is client-forgeable).
 # 0 = no proxy: ignore the header and use the socket peer. Render: 1 — VERIFY ON

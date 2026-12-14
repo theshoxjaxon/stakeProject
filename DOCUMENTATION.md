@@ -98,6 +98,7 @@ venv/bin/python -m uvicorn src.api:app --reload   # REST API on :8000 (frontend 
 venv/bin/python view_predictions.py               # dashboard of saved predictions
 venv/bin/python -m src.settle_cycle               # fetch last-3-days scores, then settle (cron this daily)
 venv/bin/python -m src.settle_bets                # settle only, from scores already stored (no API calls)
+venv/bin/python -m src.backtest --eval-from 2025-07-01  # walk-forward backtest -> reports/backtest_<date>.md (needs the football-data CSVs)
 venv/bin/python -m src.football_data load --dry-run   # historical results + closing odds (football-data.co.uk, 0 credits); drop --dry-run to write
 venv/bin/python -m src.accountant                 # ROI / win-rate report
 venv/bin/python update_results.py                 # legacy result updater (Bet rows)
@@ -113,6 +114,17 @@ step as `python -m src.settle_cycle`, then refits and predicts), or run
 Odds API any more; the cycle logs how many, rather than skipping them silently.
 
 ---
+
+### Backtest
+
+`python -m src.backtest` refits on only the matches before each week (7-day windows, or `--refit monthly`),
+predicts that week and scores it with RPS, log loss and Brier (`src/scoring.py`) against four things on the
+same matches: the Elo→Poisson path (`predict.py`), the fitted Dixon-Coles engine (plain and with the
+form/H2H/rest multipliers, which is what `main.py` stores and the API serves), the training base rates, and
+the de-margined market closing odds (a benchmark, never an input). It reads the football-data CSV cache, uses
+an in-memory SQLite database per window and never touches the real database. The report
+(`reports/backtest_<date>.md`) also gives per-league tables, calibration, paired bootstrap intervals and how
+many matches `MIN_TEAM_MATCHES` excluded. `--maxiter N` raises SLSQP's iteration cap for a diagnostic run.
 
 ### Historical data (football-data.co.uk)
 
@@ -440,6 +452,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `SPORTS_CACHE_TTL_HOURS` | `12` | /sports detection cache |
 | `PREDICTION_HORIZON_DAYS` | unset | only show kickoffs within N days |
 | `EDGE_THRESHOLD` | `0.05` | min edge to flag value |
+| `MIN_TEAM_MATCHES` | `10` | completed matches a team needs in the fit before a prediction is trusted (used by the backtest) |
 | `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and premium |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
