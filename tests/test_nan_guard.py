@@ -128,7 +128,7 @@ def _seed(session, key, *, prob=None):
         )  # fmt: skip
 
 
-def _run_pipeline(monkeypatch, engine, nan_for, path="dc", now=None):
+def _run_pipeline(monkeypatch, engine, nan_for, path="dc", now=None, min_matches=0):
     import main
 
     def predict_match(self, home, away, session=None, kickoff=None, use_features=True):
@@ -137,6 +137,7 @@ def _run_pipeline(monkeypatch, engine, nan_for, path="dc", now=None):
         return np.full((6, 6), 1 / 36), 0.4, 0.3, 0.3, 0.5, 0.5
 
     monkeypatch.setattr("src.config.MODEL_PATH", path)
+    monkeypatch.setattr("src.config.MIN_TEAM_MATCHES", min_matches)
     if now is not None:
         monkeypatch.setattr(main, "utc_now", lambda: now)
     monkeypatch.setattr(main, "init_db", lambda *_a, **_k: None)
@@ -260,3 +261,32 @@ def test_the_elo_pipeline_rebuilds_ratings_then_predicts_without_fitting(
     )  # rebuilt from the completed match
     assert pred.home_prob > pred.away_prob  # the Elo forecast saw those ratings
     assert pred.home_prob + pred.draw_prob + pred.away_prob == pytest.approx(1.0)
+
+
+def _complete(session, key, home, away):
+    played = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=10)
+    session.add(Match(id=key, date=played, home_team=home, away_team=away,
+                      home_score=1, away_score=0, status="completed"))  # fmt: skip
+
+
+def test_a_fixture_with_a_team_below_min_team_matches_is_hidden_and_its_stale_row_removed(
+    engine, monkeypatch, caplog
+) -> None:
+    with Session(engine) as session:
+        _seed(session, "ok")
+        _seed(session, "thin", prob=0.2)  # a forecast stored by an earlier run
+        for i in range(3):
+            _complete(session, f"ok{i}", "ok-home", "ok-away")
+        _complete(session, "t0", "thin-home", "thin-away")
+        session.commit()
+
+    with caplog.at_level(logging.WARNING):
+        _run_pipeline(monkeypatch, engine, nan_for="zzz", min_matches=3)
+
+    with Session(engine) as session:
+        stored = {p.match_id for p in session.scalars(select(Prediction))}
+    assert stored == {"ok"}
+    log = caplog.text
+    assert "thin-home: 1 completed match(es), hides 1 fixture(s)" in log
+    assert "thin-away: 1 completed match(es), hides 1 fixture(s)" in log
+    assert "ok-home" not in log

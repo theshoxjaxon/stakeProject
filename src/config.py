@@ -86,7 +86,7 @@ if MODEL_TEMPERATURE <= 0:
 
 # A team needs this many completed matches in the fit before a prediction involving
 # it is trusted. Used by the backtest; the serving rule is wired separately.
-MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")
+MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")  # fewer completed matches: no forecast is published
 
 # Proxies in front of the app that each APPEND to X-Forwarded-For. The client
 # is the entry that many hops from the RIGHT (the left side is client-forgeable).

@@ -477,7 +477,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `SPORTS_CACHE_TTL_HOURS` | `12` | /sports detection cache |
 | `PREDICTION_HORIZON_DAYS` | unset | only show kickoffs within N days |
 | `EDGE_THRESHOLD` | `0.05` | min edge to flag value |
-| `MIN_TEAM_MATCHES` | `10` | completed matches a team needs in the fit before a prediction is trusted (used by the backtest) |
+| `MIN_TEAM_MATCHES` | `10` | completed matches a team needs before a forecast is published; `main.py` stores none (and removes a stale unsettled one) for a fixture with a team below it, and logs the teams; the backtest excludes the same matches |
 | `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and premium |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |

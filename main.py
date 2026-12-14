@@ -33,6 +33,7 @@ from src.match_queries import matches_for_prediction, utc_now
 from src.models import Match, Odds, Prediction
 from src.numeric import py_float
 from src.poisson_model import GoalEngine
+from src.team_history import completed_match_counts
 from src.settle_cycle import run_settle_cycle
 from src.tournaments import sport_title
 from src.value_detector import ValueQuant
@@ -319,6 +320,9 @@ def run_pipeline() -> None:
             )
             logger.info("-" * 96)
 
+        history = completed_match_counts(session)
+        hidden: dict[str, list[str]] = {}  # team below MIN_TEAM_MATCHES -> the fixtures it hides
+
         for m in matches:
             if _has_kicked_off(m):  # a long run can cross a kickoff: freeze, don't update
                 skipped_started += 1
@@ -330,6 +334,13 @@ def run_pipeline() -> None:
             h_odds, d_odds, a_odds = odds_row
             if h_odds <= 0 or d_odds <= 0 or a_odds <= 0:
                 skipped_no_odds += 1
+                continue
+
+            thin = [t for t in (m.home_team, m.away_team) if history[t] < config.MIN_TEAM_MATCHES]
+            if thin:  # too little history to publish a forecast: none is stored or kept
+                _discard_unpublishable_prediction(session, m.id)
+                for team in thin:
+                    hidden.setdefault(team, []).append(f"{m.home_team} v {m.away_team}")
                 continue
 
             forecast = predictor.predict(
@@ -497,6 +508,17 @@ def run_pipeline() -> None:
                 "Skipped %s upcoming match(es) with no usable 1X2 odds in DB.",
                 skipped_no_odds,
             )
+        if hidden:
+            logger.warning(
+                "Hid %s upcoming match(es): a team has fewer than %s completed matches.",
+                len({f for fixtures in hidden.values() for f in fixtures}),
+                config.MIN_TEAM_MATCHES,
+            )
+            for team, fixtures in sorted(hidden.items()):
+                logger.warning(
+                    "  %s: %s completed match(es), hides %s fixture(s).",
+                    team, history[team], len(fixtures),
+                )  # fmt: skip
         if skipped_started:
             logger.info(
                 "Left %s match(es) alone: kickoff passed during the run (predictions are frozen).",
