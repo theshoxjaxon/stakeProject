@@ -168,7 +168,10 @@ def test_smoke_fails_on_an_empty_predictions_feed(live_server, smoke_account):
     result = _run_smoke(live_server, "https://app.example")
 
     assert result.returncode == 1
-    assert "FAIL  predictions/today is a non-empty list of objects" in result.stdout
+    assert (
+        "FAIL  predictions/today is an envelope with a non-empty list of objects"
+        in result.stdout
+    )
     assert "SMOKE FAILED" in result.stdout
     assert "Traceback" not in result.stderr
 
@@ -252,5 +255,7 @@ def test_smoke_fails_when_the_feed_is_not_a_list(
 
     out = capsys.readouterr().out
     assert code == 1
-    assert "FAIL  predictions/today is a non-empty list of objects" in out
+    assert (
+        "FAIL  predictions/today is an envelope with a non-empty list of objects" in out
+    )
     assert "SMOKE FAILED" in out

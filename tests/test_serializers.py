@@ -12,7 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.api.serializers import MODEL_VERSION, serialize_prediction
+from src import config
+from src.api.serializers import MODEL_VERSION
+from tests.serialize_helper import serialize_prediction
 
 
 def _prediction(**overrides):
@@ -67,8 +69,28 @@ def test_free_tier_has_only_base_fields() -> None:
     assert "settlement" not in out
 
 
-def test_free_tier_withholds_probabilities_before_24h_post_kickoff() -> None:
-    """Kickoff was recent (<24h ago): free tier must not see 1X2 probabilities."""
+def test_free_tier_is_live_in_its_chosen_league() -> None:
+    """delay_hours is 0 for every plan: the chosen league is served in full, before kickoff."""
+    future_kickoff = datetime.now(timezone.utc) + timedelta(hours=3)
+    out = serialize_prediction(_prediction(kickoff=future_kickoff), plan="free")
+
+    assert out["probabilities"] == {"home": 0.45, "draw": 0.30, "away": 0.25}
+    assert out["delayed"] is False
+    assert out["locked"] is False and out["required_plan"] is None
+
+
+# --- delay_hours (an entitlement; no plan uses it at launch) ------------------------
+
+
+@pytest.fixture()
+def delayed_free(monkeypatch):
+    """Give the free plan a 24h delay to exercise the mechanism."""
+    monkeypatch.setitem(config.ENTITLEMENTS["free"], "delay_hours", 24)
+
+
+def test_a_delayed_plan_withholds_probabilities_before_the_delay_has_passed(
+    delayed_free,
+) -> None:
     recent_kickoff = datetime.now(timezone.utc) - timedelta(hours=1)
     out = serialize_prediction(_prediction(kickoff=recent_kickoff), plan="free")
 
@@ -76,7 +98,9 @@ def test_free_tier_withholds_probabilities_before_24h_post_kickoff() -> None:
     assert out["delayed"] is True
 
 
-def test_free_tier_reveals_probabilities_24h_after_kickoff() -> None:
+def test_a_delayed_plan_reveals_probabilities_once_the_delay_has_passed(
+    delayed_free,
+) -> None:
     old_kickoff = datetime.now(timezone.utc) - timedelta(hours=25)
     out = serialize_prediction(_prediction(kickoff=old_kickoff), plan="free")
 
@@ -84,7 +108,9 @@ def test_free_tier_reveals_probabilities_24h_after_kickoff() -> None:
     assert out["delayed"] is False
 
 
-def test_free_tier_withholds_probabilities_for_future_kickoff() -> None:
+def test_a_delayed_plan_withholds_probabilities_for_future_kickoff(
+    delayed_free,
+) -> None:
     future_kickoff = datetime.now(timezone.utc) + timedelta(hours=3)
     out = serialize_prediction(_prediction(kickoff=future_kickoff), plan="free")
 
@@ -246,7 +272,7 @@ def test_max_gets_was_win_and_profit_only_when_betting_fields_are_enabled(
     assert settlement["profit"] is not None
 
 
-def test_free_predicted_outcome_follows_the_24h_probability_delay() -> None:
+def test_a_delayed_plans_pick_follows_the_probability_delay(delayed_free) -> None:
     """The pick is derived from the probabilities, so it must not leak them early."""
     recent = _finished(kickoff=datetime.now(timezone.utc) - timedelta(hours=1))
     out = serialize_prediction(recent, plan="free")

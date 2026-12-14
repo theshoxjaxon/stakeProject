@@ -96,6 +96,13 @@ MATRIX = [
         "GET", "/v1/auth/me",
         {401: DENIED_ANON, 403: ["key"], 200: ["free", "pro", "max", "admin", "operator"]},
     ),  # fmt: skip
+    # PUT free-league: users only. No test-DB predictions exist, so the league is unknown
+    # -> 422, which proves every gate before it passed.
+    *_rows(
+        "PUT", "/v1/me/free-league",
+        {401: DENIED_ANON, 403: ["key"], 422: ["free", "pro", "max", "admin", "operator"]},
+        json={"league": "soccer_epl"},
+    ),  # fmt: skip
     # public: no credential is read, so even a bad one is ignored -> body validation 422
     *_rows("POST", "/v1/auth/register", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/login", {422: ALL}, json={}),

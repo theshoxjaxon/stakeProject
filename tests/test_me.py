@@ -50,7 +50,7 @@ def _me(client, headers):
 def test_a_free_user_sees_free_entitlements_and_must_choose_a_league(
     client, auth_headers
 ):
-    me = _me(client, auth_headers("free"))
+    me = _me(client, auth_headers("free", free_league=None))
 
     assert me["plan"] == "free" and me["ends_at"] is None
     assert me["entitlements"]["leagues"] == "one"

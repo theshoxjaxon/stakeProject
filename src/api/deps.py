@@ -32,10 +32,11 @@ from src import config
 from src.config import DATABASE_URL, PLATFORM_ADMIN_ORG_ID, REDIS_URL
 from src.core.security import API_KEY_PREFIX, decode_access_token, hash_token
 from src.database import get_engine
+from src.billing.access import Access, UserContext
 from src.billing.entitlements import PLAN_RANK, entitlements_for
 from src.billing.plans import plan_state
 from src.billing.service import plan_cache_key
-from src.models import ApiKey
+from src.models import ApiKey, User
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +226,25 @@ def get_current_plan(
     (not by endpoint) depend on this instead of require_plan.
     """
     return _effective_org_plan(db, redis_client, principal.org_id)
+
+
+def get_access(
+    principal: Principal = Depends(current_principal),
+    db: Session = Depends(get_db),
+    redis_client: redis_lib.Redis = Depends(get_redis),
+) -> Access:
+    """The caller's plan, entitlements and per-user gating facts, for the serializers."""
+    plan = _effective_org_plan(db, redis_client, principal.org_id)
+    entitlements = entitlements_for(plan)
+    free_league = None
+    if entitlements["leagues"] == "one" and principal.user_id is not None:
+        free_league = db.execute(
+            select(User.free_league).where(
+                User.id == uuid.UUID(principal.user_id),
+                User.org_id == uuid.UUID(principal.org_id),
+            )
+        ).scalar_one_or_none()
+    return Access(plan, entitlements, UserContext(free_league=free_league))
 
 
 def require_plan(minimum: str):

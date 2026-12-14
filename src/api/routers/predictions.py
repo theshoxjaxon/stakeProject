@@ -2,10 +2,11 @@
 
 Mounted at /v1/predictions by src/api/__init__.py.
 
-Tier gating is entirely inside serialize_prediction (src/api/serializers.py)
-— these routes never branch on plan themselves, only fetch rows and hand
-them to the serializer. Every authenticated caller, on any plan, can call
-these endpoints; what differs is which fields come back.
+Gating is entirely inside serialize_prediction (src/api/serializers.py) — these
+routes never branch on plan themselves, only fetch rows and hand them to the
+serializer with the caller's Access. Every authenticated caller, on any plan, can call
+these endpoints; what differs is which rows are locked and which fields come back.
+Lists are returned as {items, needs_league_choice, next_offset}.
 """
 
 from __future__ import annotations
@@ -16,8 +17,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from src.api.deps import Principal, enforce_daily_rate_limit, get_current_plan, get_db
-from src.api.serializers import serialize_prediction
+from src.api.deps import Principal, enforce_daily_rate_limit, get_access, get_db
+from src.api.serializers import list_page, serialize_prediction
+from src.billing.access import Access
 from src.models import Prediction
 
 router = APIRouter()
@@ -26,9 +28,9 @@ router = APIRouter()
 @router.get("/today")
 def list_todays_predictions(
     principal: Principal = Depends(enforce_daily_rate_limit),
-    plan: str = Depends(get_current_plan),
+    access: Access = Depends(get_access),
     db: Session = Depends(get_db),
-) -> list[dict]:
+) -> dict:
     """
     Predictions for fixtures kicking off in the next 24h.
 
@@ -46,16 +48,21 @@ def list_todays_predictions(
         .order_by(Prediction.kickoff.asc())
     )
     predictions = db.execute(stmt).scalars().all()
-    return [serialize_prediction(p, plan) for p in predictions]
+    items = [
+        serialize_prediction(p, access.entitlements, access.user_context)
+        for p in predictions
+    ]
+    return list_page(items, access.entitlements, access.user_context)
 
 
 @router.get("/{prediction_id}")
 def get_prediction(
     prediction_id: int,
     principal: Principal = Depends(enforce_daily_rate_limit),
-    plan: str = Depends(get_current_plan),
+    access: Access = Depends(get_access),
     db: Session = Depends(get_db),
 ) -> dict:
+    """One prediction. 402 (PredictionLocked) when it is outside the caller's leagues."""
     prediction = db.execute(
         select(Prediction)
         .options(selectinload(Prediction.match))
@@ -63,4 +70,6 @@ def get_prediction(
     ).scalar_one_or_none()
     if prediction is None:
         raise HTTPException(status_code=404, detail={"error": "not_found"})
-    return serialize_prediction(prediction, plan)
+    return serialize_prediction(
+        prediction, access.entitlements, access.user_context, raise_if_locked=True
+    )

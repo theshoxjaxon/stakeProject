@@ -129,18 +129,22 @@ def main(argv: list[str] | None = None) -> int:
         check("me is the smoke account", me.get("email") == email, str(me))
 
         # predictions: served; what the plan may see depends on the account's plan
-        rows = call("GET", "/v1/predictions/today", 200, headers=bearer(access)).json()
+        body = call("GET", "/v1/predictions/today", 200, headers=bearer(access)).json()
         # An empty or malformed body would make every redaction check below pass
-        # vacuously, so it is a failure in its own right.
+        # vacuously, so it is a failure in its own right. The list endpoints return
+        # {items, needs_league_choice, next_offset}.
+        rows = body.get("items") if isinstance(body, dict) else None
         rows_ok = (
             isinstance(rows, list)
             and bool(rows)
             and all(isinstance(row, dict) for row in rows)
+            and "needs_league_choice" in body
+            and "next_offset" in body
         )
         check(
-            "predictions/today is a non-empty list of objects",
+            "predictions/today is an envelope with a non-empty list of objects",
             rows_ok,
-            f"{type(rows).__name__} of {len(rows) if hasattr(rows, '__len__') else '?'}",
+            f"{type(body).__name__} of {len(body) if hasattr(body, '__len__') else '?'}",
         )
         rows = rows if rows_ok else []
         predict = {"home_team": "A", "away_team": "B"}

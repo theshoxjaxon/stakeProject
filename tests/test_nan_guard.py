@@ -17,7 +17,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from src.api.serializers import INVALID_PROBABILITIES, serialize_prediction
+from src import config
+from src.api.serializers import INVALID_PROBABILITIES
+from tests.serialize_helper import serialize_prediction
 from src.models import Base, Match, Odds, Prediction
 from src.poisson_model import GoalEngine
 
@@ -89,7 +91,8 @@ def test_a_finite_row_is_unchanged_and_has_no_reason() -> None:
     assert out["predicted_outcome"] == "H" and out["predicted_probability"] == 0.5
 
 
-def test_the_free_delay_is_not_reported_as_an_invalid_prediction() -> None:
+def test_a_plan_delay_is_not_reported_as_an_invalid_prediction(monkeypatch) -> None:
+    monkeypatch.setitem(config.ENTITLEMENTS["free"], "delay_hours", 24)
     fresh = _row(0.5, 0.3, 0.2)
     fresh.kickoff = datetime.now(timezone.utc) + timedelta(hours=2)
     out = serialize_prediction(fresh, plan="free")

@@ -26,7 +26,8 @@ from src.api.deps import (
     register_limit,
 )
 from src.billing.entitlements import entitlements_for
-from src.billing.free_league import changeable_at, needs_league_choice
+from src.billing.access import UserContext, needs_league_choice
+from src.billing.free_league import changeable_at
 from src.billing.plans import plan_state
 from src.core.security import (
     RefreshTokenInvalidError,
@@ -234,6 +235,8 @@ def me(
             display_name(user.free_league) if user.free_league else None
         ),
         free_league_changeable_at=changeable_at(user, now),
-        needs_league_choice=needs_league_choice(entitlements, user),
+        needs_league_choice=needs_league_choice(
+            entitlements, UserContext(free_league=user.free_league)
+        ),
         available_leagues=[LeagueOut(**league) for league in available_leagues(db)],
     )

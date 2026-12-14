@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from src.api.serializers import serialize_prediction
+from tests.serialize_helper import serialize_prediction
 from src.models import Base, Bet, Match, Prediction, TeamRating
 from src.outcomes import normalize_outcome, outcome_from_scores
 
@@ -121,10 +121,9 @@ def test_a_winning_pick_settles_as_a_win_in_either_stored_form(
         # ...and the API reads it back correctly (this was the H/D/A bug):
         out = serialize_prediction(pred, "free")
         assert out["result"] == "H"
-        assert (
-            out["predicted_outcome"] is None
-        )  # kicked off <24h ago: pick hidden for free
-        # pro sees the pick, so correctness is visible:
+        assert out["predicted_outcome"] == "H"  # free is live in its chosen league
+        assert out["prediction_correct"] is True
+        # and pro sees the same:
         pro = serialize_prediction(pred, "pro")
         assert pro["result"] == "H"
         assert pro["predicted_outcome"] == "H"

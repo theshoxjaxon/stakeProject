@@ -19,7 +19,7 @@ from src.api.deps import (
     current_principal,
     db_engine,
     enforce_daily_rate_limit,
-    get_current_plan,
+    get_access,
     get_db,
     get_redis,
     refit_limit,
@@ -28,9 +28,17 @@ from src.api.deps import (
 )
 from src.api.routers import admin as admin_router
 from src.api.routers import auth as auth_router
+from src.api.routers import me as me_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
-from src.api.serializers import MODEL_VERSION, serialize_prediction
+from src.api.serializers import (
+    MODEL_VERSION,
+    PredictionLocked,
+    list_page,
+    serialize_prediction,
+    serialize_upcoming_match,
+)
+from src.billing.access import Access
 from src import config, predictor
 from src.backfill import rebuild_elo_ratings
 from src.config import DOCS_ENABLED
@@ -152,7 +160,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.exception_handler(PredictionLocked)
+def _prediction_locked(request: Request, exc: PredictionLocked) -> JSONResponse:
+    """A direct lookup outside the caller's leagues: 402, same shape as require_plan's."""
+    return JSONResponse(
+        status_code=402,
+        content={
+            "detail": {
+                "error": "upgrade_required",
+                "required_plan": exc.required_plan,
+                "needs_league_choice": exc.needs_league_choice,
+            }
+        },
+    )
+
+
 app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
+app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
 app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
 app.include_router(admin_router.router, prefix="/v1/admin", tags=["Admin"])
@@ -173,8 +198,16 @@ class UpcomingMatchOut(BaseModel):
     away_team: str
     status: str
     sport_key: str | None
+    locked: bool  # the caller's entitlements do not cover this league
+    required_plan: str | None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class UpcomingPage(BaseModel):
+    items: list[UpcomingMatchOut]
+    needs_league_choice: bool
+    next_offset: int | None
 
 
 class PredictRequest(BaseModel):
@@ -289,15 +322,16 @@ def active_tournaments() -> list[TournamentOut]:
 
 @app.get(
     "/upcoming",
-    response_model=list[UpcomingMatchOut],
+    response_model=UpcomingPage,
     tags=["Matches"],
     summary="List upcoming fixtures",
 )
 def upcoming_matches(
     horizon_days: int | None = None,
     principal: Principal = Depends(enforce_daily_rate_limit),
+    access: Access = Depends(get_access),
     db: Session = Depends(get_db),
-) -> list[UpcomingMatchOut]:
+) -> dict:
     """
     All future, non-terminal matches ordered by kick-off time ascending.
 
@@ -305,24 +339,18 @@ def upcoming_matches(
     """
     stmt = matches_for_prediction(horizon_days=horizon_days)
     rows: list[Match] = db.execute(stmt).scalars().all()
-    return [
-        UpcomingMatchOut(
-            id=m.id,
-            date=m.date,
-            home_team=m.home_team,
-            away_team=m.away_team,
-            status=m.status,
-            sport_key=m.sport_key,
-        )
+    items = [
+        serialize_upcoming_match(m, access.entitlements, access.user_context)
         for m in rows
     ]
+    return list_page(items, access.entitlements, access.user_context)
 
 
 # The public track-record page reads this endpoint (authenticated, any tier):
-# serialize_prediction gives EVERY plan the score, the actual result, the model's
-# predicted outcome and whether it was right — and never was_win/profit below
-# max. Stake/edge/fair odds and was_win/profit need BETTING_FIELDS_ENABLED
-# (pro+, off by default); probabilities keep the free 24h delay.
+# serialize_prediction gives EVERY plan the score, the actual result and whether the
+# model was right — locked leagues included — and never was_win/profit without deep
+# stats. Stake/edge/fair odds and was_win/profit also need BETTING_FIELDS_ENABLED
+# (off by default).
 @app.get(
     "/history",
     tags=["History"],
@@ -335,18 +363,20 @@ def prediction_history(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     principal: Principal = Depends(enforce_daily_rate_limit),
-    plan: str = Depends(get_current_plan),
+    access: Access = Depends(get_access),
     db: Session = Depends(get_db),
-) -> list[dict]:
+) -> dict:
     """
     Past predictions, newest kickoff first by default.
 
     - **sort_dir**: `asc` | `desc`, by kickoff then id (so pages never repeat or skip rows)
     - **settled_only**: `false` to include pending/unsettled predictions
-    - **limit** / **offset**: page through the result; a page shorter than
-      `limit` is the last one
+    - **limit** / **offset**: page through the result; the response's `next_offset`
+      is the offset of the next page, or null on the last one
 
-    Fields are tier-gated by serialize_prediction exactly like /v1/predictions.
+    Returns {items, needs_league_choice, next_offset}. Rows are gated by
+    serialize_prediction exactly like /v1/predictions (locked leagues keep their
+    match info and public result).
     Always ordered by kickoff: ordering by profit/outcome would leak the
     hidden ordering of fields a free or pro caller isn't allowed to see, so
     `sort_by` is rejected instead of being silently ignored.
@@ -360,10 +390,16 @@ def prediction_history(
         get_bet_history(
             sort_by=BetSortField.DATE, sort_dir=sort_dir, settled_only=settled_only
         )
-        .limit(limit)
+        .limit(limit + 1)  # one extra row tells us whether another page exists
         .offset(offset)
     )
-    return [serialize_prediction(p, plan) for p in db.execute(stmt).scalars().all()]
+    rows = db.execute(stmt).scalars().all()
+    items = [
+        serialize_prediction(p, access.entitlements, access.user_context)
+        for p in rows[:limit]
+    ]
+    next_offset = offset + limit if len(rows) > limit else None
+    return list_page(items, access.entitlements, access.user_context, next_offset)
 
 
 @app.post(

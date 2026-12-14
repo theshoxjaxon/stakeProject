@@ -148,6 +148,9 @@ def client():
 def auth_headers(client, monkeypatch):
     """``auth_headers("pro")`` -> Authorization header for a caller in a fresh org.
 
+    Users start with free_league="soccer_epl" (what the seeded predictions use), so a
+    free caller sees them unlocked; pass ``free_league=None`` for one who hasn't chosen.
+
     Rows are written straight to the DB (not via /register, which would force
     free/owner) and the JWT is minted directly. A paid plan is a running subscription
     row, which is what the API reads — the token carries no plan.
@@ -160,7 +163,7 @@ def auth_headers(client, monkeypatch):
     )
     from src.models import ApiKey, Organization, Subscription, User
 
-    def _make(caller):
+    def _make(caller, free_league="soccer_epl"):
         if caller in (None, "anonymous"):
             return {}
         if caller == "key_unknown":
@@ -205,6 +208,7 @@ def auth_headers(client, monkeypatch):
                 email=f"{caller}@matrix.dev",
                 password_hash="not-a-real-hash",
                 role=role,
+                free_league=free_league,
             )
             session.add(user)
             session.commit()

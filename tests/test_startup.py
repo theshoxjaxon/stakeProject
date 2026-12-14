@@ -72,7 +72,7 @@ def test_app_boots_and_serves_stored_predictions_when_the_fit_fails(
 
         history = booted.get("/history", headers=free)
         assert history.status_code == 200
-        assert len(history.json()) == 1
+        assert len(history.json()["items"]) == 1
         assert booted.get("/upcoming", headers=free).status_code == 200
 
         predict = booted.post(

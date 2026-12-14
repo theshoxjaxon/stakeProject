@@ -95,8 +95,8 @@ def _bodies(client, auth_headers, plan):
     by_id = client.get(f"/v1/predictions/{pid}", headers=headers)
     history = client.get("/history", headers=headers)
     assert by_id.status_code == 200 and history.status_code == 200
-    assert len(history.json()) == 1
-    return {"/v1/predictions/{id}": by_id.json(), "/history": history.json()}
+    assert len(history.json()["items"]) == 1
+    return {"/v1/predictions/{id}": by_id.json(), "/history": history.json()["items"]}
 
 
 @pytest.mark.parametrize("route", ["/v1/predictions/{id}", "/history"])
@@ -246,7 +246,7 @@ def _seed_rows(client, rows):
 def _history_ids(client, headers, query=""):
     resp = client.get(f"/history?{query}", headers=headers)
     assert resp.status_code == 200, resp.text
-    return [row["id"] for row in resp.json()]
+    return [row["id"] for row in resp.json()["items"]]
 
 
 def test_history_is_ordered_by_kickoff_whatever_the_profit(client, auth_headers):
@@ -290,20 +290,20 @@ def test_history_settled_only_false_adds_pending_rows_with_tier_redaction(
     free = auth_headers("free")
 
     assert _history_ids(client, free) == [settled]  # default: settled only
-    everything = client.get("/history?settled_only=false", headers=free).json()
+    everything = client.get("/history?settled_only=false", headers=free).json()["items"]
     assert [row["id"] for row in everything] == [upcoming, settled]  # kickoff desc
 
-    pending = everything[0]
-    assert pending["probabilities"] is None and pending["delayed"] is True
-    assert pending["predicted_outcome"] is None  # the pick would leak the probabilities
-    assert pending["prediction_correct"] is None
+    pending = everything[0]  # free is live in its chosen league: no delay
+    assert pending["probabilities"] is not None and pending["delayed"] is False
+    assert pending["predicted_outcome"] == "H"
+    assert pending["prediction_correct"] is None  # nothing has happened yet
     assert pending["result"] is None and pending["score"] is None
 
     pro_rows = client.get(
         "/history?settled_only=false", headers=auth_headers("pro")
-    ).json()
-    assert pro_rows[0]["predicted_outcome"] == "H"  # pro is live: no delay
-    assert pro_rows[0]["result"] is None  # but nothing has happened yet
+    ).json()["items"]
+    assert pro_rows[0]["predicted_outcome"] == "H"
+    assert pro_rows[0]["result"] is None
 
 
 @pytest.mark.parametrize("query", ["limit=0", "limit=501", "limit=-1", "offset=-1"])
@@ -366,9 +366,7 @@ def test_history_pages_never_repeat_or_skip_rows_even_with_tied_kickoffs(
     assert _history_ids(client, free, f"sort_dir={direction}&offset=50") == []
 
 
-def test_free_today_feed_withholds_probabilities_for_upcoming_fixtures(
-    client, auth_headers
-):
+def test_free_today_feed_is_live_in_the_chosen_league(client, auth_headers):
     from src.models import Match, Prediction
 
     with client.test_sessionmaker() as session:
@@ -392,8 +390,8 @@ def test_free_today_feed_withholds_probabilities_for_upcoming_fixtures(
         )  # fmt: skip
         session.commit()
 
-    rows = client.get("/v1/predictions/today", headers=auth_headers("free")).json()
+    body = client.get("/v1/predictions/today", headers=auth_headers("free")).json()
 
-    assert len(rows) == 1
-    assert rows[0]["probabilities"] is None
-    assert rows[0]["delayed"] is True
+    assert len(body["items"]) == 1 and body["needs_league_choice"] is False
+    assert body["items"][0]["probabilities"] == {"home": 0.5, "draw": 0.3, "away": 0.2}
+    assert body["items"][0]["delayed"] is False

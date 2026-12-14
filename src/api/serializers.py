@@ -1,27 +1,30 @@
-"""Tier-gated prediction serialization — the ONLY place field-level tier gating lives.
+"""Entitlement-gated prediction serialization — the ONLY place field-level gating lives.
 
-serialize_prediction(prediction, plan) is a pure function: every plan check
-for what a caller sees lives here, never scattered through the routers.
-(Endpoint-level plan gating — require_plan, daily quotas — is in src/api/deps.py.)
-Callers just call ``serialize_prediction(p, plan)`` and ship the result.
+serialize_prediction(prediction, entitlements, user_context) is a pure function: every
+check on what a caller sees lives here, never scattered through the routers, and it asks
+the caller's ENTITLEMENTS (src/config.py), never a plan name. (Endpoint-level gating —
+require_plan, daily quotas — is in src/api/deps.py.)
 
-Tiers are additive — pro is free plus more, max is pro plus more:
+What the entitlements decide:
 
-- free:    fixture, kickoff, 1X2 probabilities — but only 24h after kickoff
-           ("delayed 24h": before that, probabilities are withheld entirely).
-           Plus, for EVERY tier: the final score, the actual result (H/D/A),
-           and — as soon as the probabilities are visible — the model's
-           predicted outcome, its probability, and whether it was right.
-- pro:     "live": no delay, ever. With BETTING_FIELDS_ENABLED on, also fair%,
-           edge%, the recommended selection and kelly stake% (pro and max
-           only). Off by default: no tier sees them.
-- max: + model_version, settlement (result_settled, actual_outcome,
-           settled_at; plus was_win and profit with BETTING_FIELDS_ENABLED) —
-           feature_breakdown is reserved and currently always null.
+- leagues:        "all", or "one" = only the league in user_context.free_league. A
+                  prediction in any other league is LOCKED: the row still carries the
+                  match info (teams, kickoff, league, score and result once settled)
+                  but every prediction field is null, `locked` is true and
+                  `required_plan` names the plan that unlocks it. Honesty first: the
+                  public track record (settled result + prediction_correct) stays
+                  visible on locked rows too. A direct lookup of a locked prediction
+                  raises PredictionLocked (the API answers 402).
+- delay_hours:    probabilities appear only this long after kickoff (0 = live).
+- deep_stats:     + model_version and the settlement block (result_settled,
+                  actual_outcome, settled_at); feature_breakdown is reserved, always null.
+- betting_fields: + fair%, edge%, recommended selection and kelly stake% (and was_win /
+                  profit in settlement) — only while BETTING_FIELDS_ENABLED is on, which
+                  is off by default: nobody sees them.
 
-was_win and profit (the staked-bet outcome) are max-only and, like the other
-betting fields, only served when BETTING_FIELDS_ENABLED is on; the all-tier
-`prediction_correct` is about the model's pick, not a bet.
+Every tier gets the final score, the actual result (H/D/A) and, wherever the
+probabilities are visible, the model's predicted outcome, its probability and whether
+it was right. was_win / profit describe a staked bet, not the model's pick.
 
 Requires ``prediction.match`` to already be loaded (e.g. via
 ``selectinload(Prediction.match)`` in the caller's query) — this function
@@ -35,13 +38,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from src import config
+from src.billing.access import (
+    UserContext,
+    league_unlocked,
+    locked_required_plan,
+    needs_league_choice,
+)
 from src.outcomes import normalize_outcome
 
 # Single source of truth for the model identifier — the legacy /predict
 # endpoint imports this too, rather than hardcoding its own copy.
 MODEL_VERSION = "dixon-coles-v1" if config.MODEL_PATH == "dc" else "elo-poisson-v1"
-
-_FREE_TIER_DELAY = timedelta(hours=24)
 
 # `unavailable_reason` values: why a row carries no published pick (null otherwise).
 INVALID_PROBABILITIES = "invalid_probabilities"
@@ -64,24 +71,27 @@ def _probabilities_usable(prediction: Any) -> bool:
     )
 
 
-def _probabilities_visible(prediction: Any, plan: str) -> bool:
+def _probabilities_visible(prediction: Any, entitlements: dict) -> bool:
     """
-    free: only once the fixture is >=24h in the past ("delayed 24h" — a
-    historical/research feed, not a live one). pro/max: always ("live").
+    Live when delay_hours is 0; otherwise only once the fixture is that many hours
+    in the past (a delayed, historical feed rather than a live one).
 
     Keyed off kickoff, not created_at: predictions are updated in place
     (main.py upserts the same row), so created_at reflects when the fixture
     first entered the system, not when these probabilities were computed —
     it can't honestly answer "how fresh is this number." Kickoff can.
     """
-    if plan != "free":
+    delay = timedelta(hours=entitlements["delay_hours"])
+    if not delay:
         return True
     if prediction.kickoff is None:
         return False
-    return datetime.now(timezone.utc) - _as_utc(prediction.kickoff) >= _FREE_TIER_DELAY
+    return datetime.now(timezone.utc) - _as_utc(prediction.kickoff) >= delay
 
 
-def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
+def _result_fields(
+    prediction: Any, probabilities_visible: bool, settled_is_public: bool = False
+) -> dict:
     """The track-record fields every plan gets (never was_win / profit).
 
     score / result are public facts about a finished match: no delay. The
@@ -89,6 +99,9 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
     so it — and `prediction_correct`, which would reveal it — follow the same
     visibility as the probabilities themselves. Unknown values are None, not
     guessed.
+
+    `settled_is_public` is for a LOCKED row: its pick stays hidden, but once the match
+    is settled `prediction_correct` is the public track record and is shown anyway.
     """
     match = prediction.match
     score = (
@@ -106,7 +119,9 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
 
     predicted = None
     predicted_probability = None
-    if probabilities_visible:
+    if probabilities_visible or (
+        settled_is_public and _probabilities_usable(prediction)
+    ):
         probs = {
             "home": prediction.home_prob,
             "draw": prediction.draw_prob,
@@ -119,8 +134,10 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
     return {
         "score": score,
         "result": actual,
-        "predicted_outcome": predicted,
-        "predicted_probability": predicted_probability,
+        "predicted_outcome": predicted if probabilities_visible else None,
+        "predicted_probability": (
+            predicted_probability if probabilities_visible else None
+        ),
         "prediction_correct": (
             predicted == actual
             if predicted is not None and actual is not None
@@ -129,10 +146,37 @@ def _result_fields(prediction: Any, probabilities_visible: bool) -> dict:
     }
 
 
-def serialize_prediction(prediction: Any, plan: str) -> dict:
-    """Serialize one prediction for a caller on `plan` ('free' | 'pro' | 'max')."""
+class PredictionLocked(Exception):
+    """A direct lookup of a prediction the caller's entitlements do not cover (402)."""
+
+    def __init__(self, required_plan: str | None, needs_league_choice: bool) -> None:
+        super().__init__("prediction locked")
+        self.required_plan = required_plan
+        self.needs_league_choice = needs_league_choice
+
+
+def serialize_prediction(
+    prediction: Any,
+    entitlements: dict,
+    user_context: UserContext,
+    *,
+    raise_if_locked: bool = False,
+) -> dict:
+    """Serialize one prediction for a caller with these entitlements.
+
+    A prediction outside the caller's leagues becomes a locked row (match info and the
+    public track record, every prediction field null) — or, with `raise_if_locked`
+    (a direct lookup by id), raises PredictionLocked.
+    """
+    if not league_unlocked(entitlements, user_context, prediction.league):
+        if raise_if_locked:
+            raise PredictionLocked(
+                locked_required_plan(), needs_league_choice(entitlements, user_context)
+            )
+        return _locked_row(prediction)
+
     usable = _probabilities_usable(prediction)
-    tier_visible = _probabilities_visible(prediction, plan)
+    tier_visible = _probabilities_visible(prediction, entitlements)
     probabilities_visible = tier_visible and usable
 
     out: dict = {
@@ -144,6 +188,8 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
         },
         "kickoff": prediction.kickoff,
         "league": prediction.league,
+        "locked": False,
+        "required_plan": None,
         "probabilities": (
             {
                 "home": prediction.home_prob,
@@ -158,19 +204,68 @@ def serialize_prediction(prediction: Any, plan: str) -> dict:
         **_result_fields(prediction, probabilities_visible),
     }
 
-    if plan == "free":
-        return out
-
-    # pro and max both get this — but only when betting fields are switched on
-    # (BETTING_FIELDS_ENABLED, default off): the model math is untouched, the
-    # fields are simply not served.
-    if config.BETTING_FIELDS_ENABLED:
+    # Betting fields need the entitlement AND the launch flag (BETTING_FIELDS_ENABLED,
+    # default off): the model math is untouched, the fields are simply not served.
+    if entitlements["betting_fields"] and config.BETTING_FIELDS_ENABLED:
         _add_betting_fields(out, prediction, usable)
 
-    if plan == "pro":
-        return out
+    if entitlements["deep_stats"]:
+        _add_max_fields(out, prediction, entitlements["betting_fields"])
+    return out
 
-    return _add_max_fields(out, prediction)
+
+def _locked_row(prediction: Any) -> dict:
+    """Match info and the public track record only; every prediction field is null."""
+    return {
+        "id": prediction.id,
+        "match_id": prediction.match_id,
+        "fixture": {
+            "home_team": prediction.match.home_team,
+            "away_team": prediction.match.away_team,
+        },
+        "kickoff": prediction.kickoff,
+        "league": prediction.league,
+        "locked": True,
+        "required_plan": locked_required_plan(),
+        "probabilities": None,
+        "delayed": False,
+        "unavailable_reason": None,
+        **_result_fields(
+            prediction, probabilities_visible=False, settled_is_public=True
+        ),
+    }
+
+
+def serialize_upcoming_match(
+    match: Any, entitlements: dict, user_context: UserContext
+) -> dict:
+    """An upcoming fixture. Match info is public; `locked` says whether this caller's
+    entitlements cover its league (so the UI can show a lock before they tap it)."""
+    locked = not league_unlocked(entitlements, user_context, match.sport_key)
+    return {
+        "id": match.id,
+        "date": match.date,
+        "home_team": match.home_team,
+        "away_team": match.away_team,
+        "status": match.status,
+        "sport_key": match.sport_key,
+        "locked": locked,
+        "required_plan": locked_required_plan() if locked else None,
+    }
+
+
+def list_page(
+    items: list[dict],
+    entitlements: dict,
+    user_context: UserContext,
+    next_offset: int | None = None,
+) -> dict:
+    """The envelope every list endpoint returns."""
+    return {
+        "items": items,
+        "needs_league_choice": needs_league_choice(entitlements, user_context),
+        "next_offset": next_offset,
+    }
 
 
 def _add_betting_fields(out: dict, prediction: Any, usable: bool) -> None:
@@ -206,7 +301,7 @@ def _add_betting_fields(out: dict, prediction: Any, usable: bool) -> None:
     out["kelly_stake_percent"] = prediction.recommended_stake_percent
 
 
-def _add_max_fields(out: dict, prediction: Any) -> dict:
+def _add_max_fields(out: dict, prediction: Any, betting_fields: bool) -> dict:
     out["model_version"] = MODEL_VERSION
     # Per-prediction feature multipliers (form/H2H/rest/xG/injury) aren't
     # persisted anywhere yet — main.py computes them transiently and
@@ -221,7 +316,7 @@ def _add_max_fields(out: dict, prediction: Any) -> dict:
         "settled_at": prediction.settled_at,
     }
     # was_win / profit describe a staked bet, so they go with the betting fields.
-    if config.BETTING_FIELDS_ENABLED:
+    if config.BETTING_FIELDS_ENABLED and betting_fields:
         out["settlement"]["was_win"] = prediction.was_win
         out["settlement"]["profit"] = prediction.profit
     return out

@@ -234,10 +234,13 @@ def test_predictions_today_lists_fixtures_in_next_24h(client) -> None:
 
     assert resp.status_code == 200
     body = resp.json()
-    assert len(body) == 1
-    assert body[0]["fixture"] == {"home_team": "Arsenal", "away_team": "Chelsea"}
-    # free plan, future kickoff -> delayed, no probabilities yet.
-    assert body[0]["probabilities"] is None
+    assert len(body["items"]) == 1
+    row = body["items"][0]
+    assert row["fixture"] == {"home_team": "Arsenal", "away_team": "Chelsea"}
+    # a freshly registered free user has not chosen a league: the match is listed,
+    # the prediction is locked, and the envelope says why.
+    assert row["locked"] is True and row["probabilities"] is None
+    assert body["needs_league_choice"] is True and body["next_offset"] is None
 
 
 def test_predictions_today_excludes_fixtures_outside_window(client) -> None:
@@ -248,11 +251,16 @@ def test_predictions_today_excludes_fixtures_outside_window(client) -> None:
     )
 
     assert resp.status_code == 200
-    assert resp.json() == []
+    assert resp.json()["items"] == []
 
 
 def test_predictions_by_id_returns_serialized_prediction(client) -> None:
     access, prediction_id = _seed_prediction(client, kickoff_offset=timedelta(hours=1))
+    headers = {"Authorization": f"Bearer {access}"}
+    chose = client.put(
+        "/v1/me/free-league", json={"league": "soccer_epl"}, headers=headers
+    )
+    assert chose.status_code == 200
 
     resp = client.get(
         f"/v1/predictions/{prediction_id}",
