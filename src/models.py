@@ -13,6 +13,8 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -326,11 +328,19 @@ class Organization(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid_pkg.uuid4
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # DEPRECATED, read by nothing: the plan an org is on comes from `subscriptions`
+    # (src/billing). Kept only until a later cleanup migration drops both columns.
     plan: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="free", server_default="free"
+        String(20),
+        nullable=False,
+        default="free",
+        server_default="free",
+        comment="DEPRECATED: not read; see subscriptions",
     )
     plan_expires_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        DateTime(timezone=True),
+        nullable=True,
+        comment="DEPRECATED: not read; see subscriptions",
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -372,6 +382,13 @@ class User(Base):
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # The one league a free-plan user sees in full (an Odds API sport key, as stored in
+    # predictions.league). NULL until they choose; changes are limited to once per 7 days
+    # after the first correction (src/billing/free_league.py).
+    free_league: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    free_league_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -457,3 +474,151 @@ class UsageEvent(Base):
     )
 
     __table_args__ = (Index("ix_usage_events_org_ts", "org_id", "ts"),)
+
+
+# ============= BILLING =============
+#
+# Money is stored as BIGINT in the currency's minor unit (UZS: tiyin, 1 UZS = 100
+# tiyin; XTR: whole Stars) and handled as Python ints end to end — never floats.
+# What an org is entitled to is COMPUTED from `subscriptions` at read time
+# (src/billing/plans.py); there is no stored "current plan" and no expiry job.
+
+
+class PlanPrice(Base):
+    """The price catalog. A price change is a new row; the old one is deactivated."""
+
+    __tablename__ = "plan_prices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan: Mapped[str] = mapped_column(String(20), nullable=False)
+    period: Mapped[str] = mapped_column(String(10), nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+
+    __table_args__ = (
+        CheckConstraint("plan IN ('pro', 'max')", name="ck_plan_prices_plan"),
+        CheckConstraint("period IN ('week', 'month')", name="ck_plan_prices_period"),
+        CheckConstraint("currency IN ('UZS', 'XTR')", name="ck_plan_prices_currency"),
+        CheckConstraint("days > 0 AND amount_minor > 0", name="ck_plan_prices_positive"),
+        Index(
+            "uq_plan_prices_active",
+            "plan",
+            "period",
+            "currency",
+            unique=True,
+            postgresql_where=text("active"),
+            sqlite_where=text("active"),
+        ),
+    )
+
+
+class Order(Base):
+    """One purchase attempt. `amount_minor` is COPIED from the price at creation, so a
+    later catalog change never alters what this order cost."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid_pkg.uuid4
+    )
+    org_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid_pkg.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    plan_price_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("plan_prices.id"), nullable=False
+    )
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    provider: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="pending", server_default="pending"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    paid_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'paid', 'cancelled', 'expired', 'refunded')",
+            name="ck_orders_status",
+        ),
+        CheckConstraint("amount_minor > 0", name="ck_orders_amount_positive"),
+    )
+
+
+class Payment(Base):
+    """A provider's event for an order. (provider, provider_txn_id) is unique, so a
+    redelivered webhook cannot be applied twice."""
+
+    __tablename__ = "payments"
+
+    id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid_pkg.uuid4
+    )
+    order_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("orders.id"), nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(30), nullable=False)
+    provider_txn_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    state: Mapped[str] = mapped_column(String(30), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    raw_event: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_txn_id", name="uq_payments_provider_txn"),
+    )
+
+
+class Subscription(Base):
+    """A period during which an org is on `plan`: [starts_at, ends_at). Rows are only
+    ever added (an upgrade truncates the pro rows it replaces), so this is also the
+    org's billing history."""
+
+    __tablename__ = "subscriptions"
+
+    id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid_pkg.uuid4
+    )
+    org_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    plan: Mapped[str] = mapped_column(String(20), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_order: Mapped[uuid_pkg.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("orders.id"), nullable=True
+    )
+    # Set for manual grants: which platform admin granted it, and why.
+    granted_by: Mapped[uuid_pkg.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("plan IN ('pro', 'max')", name="ck_subscriptions_plan"),
+        CheckConstraint(
+            "source IN ('purchase', 'upgrade_credit', 'manual', 'invite')",
+            name="ck_subscriptions_source",
+        ),
+        CheckConstraint("ends_at >= starts_at", name="ck_subscriptions_period"),
+        Index("ix_subscriptions_org_ends", "org_id", "ends_at"),
+    )
