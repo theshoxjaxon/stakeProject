@@ -202,7 +202,17 @@ bookmaker line ──▶ remove_margin() ──▶ fair probs ──▶ edge ─
 
 ## 4. How a prediction is made
 
-### 4.1 Dixon-Coles goal model (`src/poisson_model.py`)
+**Which model is served.** `MODEL_PATH` (`src/predictor.py`, used by `main.py` and `/predict`)
+picks it. The default, `elo`, is path (a): Elo ratings → expected goals → independent
+Poisson (`src/predict.py`).
+`dc` serves the Dixon-Coles engine below, the challenger, which the backtest keeps scoring.
+The walk-forward backtest (`reports/backtest_2026-12-14_serving.md`) could not separate
+the two statistically. The Elo ratings are rebuilt from **all** completed matches (oldest
+first, ties by id) at the start of every `main.py` run, after every settle cycle and on
+`POST /model/refit`, so they are a pure function of the stored results: rebuilding twice
+gives identical ratings.
+
+### 4.1 Dixon-Coles goal model (`src/poisson_model.py`) — the `dc` challenger
 
 The core is the Dixon-Coles (1997) extension of the independent-Poisson model:
 
@@ -467,7 +477,8 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and premium |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
-| `FEATURES_ENABLED` | `true` | form/H2H/rest/xG/injury multipliers |
+| `MODEL_PATH` | `elo` | served model: `elo` (Elo → Poisson) or `dc` (Dixon-Coles challenger) |
+| `FEATURES_ENABLED` | `false` | form/H2H/rest/xG/injury multipliers (dc path only; scored worse in the backtest) |
 | `FORM_WINDOW` / `FORM_WEIGHT` / `H2H_WEIGHT` | 10 / 0.08 / 0.06 | feature strengths |
 | `REST_SHORT_DAYS` / `REST_FATIGUE_FACTOR` | 3 / 0.97 | fatigue rule |
 | `MIDWEEK_FATIGUE_FACTOR` | 0.99 | Tue–Thu congestion proxy |

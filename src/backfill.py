@@ -95,8 +95,12 @@ def _upsert_match_from_event(session: Session, event: dict) -> bool:
     return True
 
 
-def _rebuild_elo_from_matches(session: Session) -> None:
-    """Run EloEngine over all completed matches in chronological order and persist team_ratings."""
+def rebuild_elo_ratings(session: Session) -> int:
+    """Replay EloEngine over ALL completed matches (oldest first, ties by id) and persist team_ratings.
+
+    A pure function of the completed matches: running it twice gives identical ratings.
+    Returns the number of teams rated (0 when there are no completed matches).
+    """
     stmt = (
         select(Match)
         .where(
@@ -104,11 +108,11 @@ def _rebuild_elo_from_matches(session: Session) -> None:
             Match.home_score.isnot(None),
             Match.away_score.isnot(None),
         )
-        .order_by(Match.date.asc())
+        .order_by(Match.date.asc(), Match.id.asc())
     )
     matches = list(session.execute(stmt).scalars().all())
     if not matches:
-        return
+        return 0
 
     engine = EloEngine()
     for m in matches:
@@ -130,6 +134,7 @@ def _rebuild_elo_from_matches(session: Session) -> None:
             session.add(tr)
         else:
             tr.elo_rating = rating
+    return len(engine.ratings)
 
 
 def run_backfill() -> int:
@@ -158,7 +163,7 @@ def run_backfill() -> int:
                 if _upsert_match_from_event(session, ev):
                     updated += 1
 
-        _rebuild_elo_from_matches(session)
+        rebuild_elo_ratings(session)
         session.commit()
 
     return updated

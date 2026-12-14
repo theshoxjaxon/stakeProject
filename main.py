@@ -17,7 +17,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.ai_advisor import advisor_enabled, get_ai_betting_advice
-from src.backfill import run_backfill
+from src import config, predictor
+from src.backfill import rebuild_elo_ratings, run_backfill
 from src.elo_model import BASE_RATING, get_elo_ratings
 from src.config import (
     DATABASE_URL,
@@ -215,9 +216,11 @@ def run_pipeline() -> None:
     2. If DB is empty — backfill recent results to seed matches and Elo.
     3. Fetch current odds for leagues + in-season tournaments.
     4. Fetch recent scores (only for sports with a pending prediction) and settle
-       finished predictions, so the fit below sees the newest results.
-    5. Fit the Dixon-Coles engine from completed matches.
-    6. Predict every upcoming match with odds; save predictions; print table.
+       finished predictions, so the ratings below see the newest results.
+    5. Rebuild Elo ratings from ALL completed matches (deterministic), and, only when
+       MODEL_PATH=dc, fit the Dixon-Coles engine.
+    6. Predict every upcoming match with odds (MODEL_PATH picks the model); save
+       predictions (never after kickoff); print table.
     """
     init_db(DATABASE_URL)
     engine = get_engine(DATABASE_URL)
@@ -252,11 +255,18 @@ def run_pipeline() -> None:
         logger.info("AI advisor disabled — running pure quant recommendations.")
 
     with Session(engine) as session:
+        rated = rebuild_elo_ratings(session)
+        session.commit()
+        logger.info("Elo ratings rebuilt from all completed matches: %s team(s).", rated)
+
         goal_engine = GoalEngine()
-        try:
-            goal_engine.fit_from_matches(session)
-        except RuntimeError as exc:
-            logger.warning("%s — continuing with Elo fallback only.", exc)
+        if config.MODEL_PATH == "dc":
+            try:
+                goal_engine.fit_from_matches(session)
+            except RuntimeError as exc:
+                logger.warning("%s — continuing with Elo fallback only.", exc)
+        else:
+            logger.info("MODEL_PATH=elo: serving the Elo model; Dixon-Coles is not fitted.")
 
         matches = list(session.execute(matches_for_prediction()).scalars().all())
         if not matches:
@@ -299,13 +309,12 @@ def run_pipeline() -> None:
                 skipped_no_odds += 1
                 continue
 
-            matrix, p_h, p_d, p_a, _, _ = goal_engine.predict_match(
-                m.home_team,
-                m.away_team,
-                session=session,
-                kickoff=m.date,
-                use_features=True,
+            forecast = predictor.predict(
+                session, m.home_team, m.away_team, m.date, goal_engine
             )
+            matrix, p_h, p_d, p_a = (
+                forecast.matrix, forecast.p_home, forecast.p_draw, forecast.p_away
+            )  # fmt: skip
             if not isinstance(matrix, np.ndarray) or matrix.shape != (6, 6):
                 logger.warning("Skipping match %s — invalid score matrix.", m.id)
                 continue
@@ -337,8 +346,11 @@ def run_pipeline() -> None:
             # teams the first time a tournament appears): the probabilities
             # are close to uninformative priors, so any "edge" against the
             # market is noise. Show the numbers, but never recommend a bet.
-            home_known = m.home_team in goal_engine.teams
-            away_known = m.away_team in goal_engine.teams
+            if config.MODEL_PATH == "dc":
+                home_known = m.home_team in goal_engine.teams
+                away_known = m.away_team in goal_engine.teams
+            else:  # Elo path: the rating check below decides whether there is any history
+                home_known = away_known = False
             no_information = False
             if not home_known or not away_known:
                 r_h, r_a = get_elo_ratings(session, m.home_team, m.away_team)

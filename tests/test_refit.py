@@ -71,3 +71,8 @@ def test_a_successful_refit_swaps_in_the_new_engine(
     assert client.app.state.goal_engine is not previous
     assert client.app.state.goal_engine.teams == ["A", "B", "C"]
 
+
+@pytest.fixture(autouse=True)
+def _dixon_coles_path(monkeypatch):
+    """These tests are about the Dixon-Coles challenger (MODEL_PATH=dc)."""
+    monkeypatch.setattr("src.config.MODEL_PATH", "dc")

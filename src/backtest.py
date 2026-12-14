@@ -170,7 +170,7 @@ def run_window(args) -> dict:
     logging.getLogger("src").setLevel(logging.ERROR)
 
     from src import poisson_model
-    from src.backfill import _rebuild_elo_from_matches
+    from src.backfill import rebuild_elo_ratings
     from src.poisson_model import GoalEngine
     from src.predict import get_model_probabilities
 
@@ -190,7 +190,7 @@ def run_window(args) -> dict:
     fit_log.addHandler(handler)
     session = _build_db(training)
     try:
-        _rebuild_elo_from_matches(session)
+        rebuild_elo_ratings(session)
         session.commit()
         ge = GoalEngine()
         t0 = time.perf_counter()

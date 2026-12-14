@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from src.api.serializers import serialize_prediction
-from src.models import Base, Bet, Match, Prediction
+from src.models import Base, Bet, Match, Prediction, TeamRating
 from src.outcomes import normalize_outcome, outcome_from_scores
 
 
@@ -50,7 +50,13 @@ def engine():
         poolclass=StaticPool,
     )
     Base.metadata.create_all(
-        eng, tables=[Match.__table__, Prediction.__table__, Bet.__table__]
+        eng,
+        tables=[
+            Match.__table__,
+            Prediction.__table__,
+            Bet.__table__,
+            TeamRating.__table__,
+        ],
     )
     return eng
 

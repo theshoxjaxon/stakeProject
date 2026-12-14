@@ -128,7 +128,7 @@ def _seed(session, key, *, prob=None):
         )  # fmt: skip
 
 
-def _run_pipeline(monkeypatch, engine, nan_for):
+def _run_pipeline(monkeypatch, engine, nan_for, path="dc"):
     import main
 
     def predict_match(self, home, away, session=None, kickoff=None, use_features=True):
@@ -136,6 +136,7 @@ def _run_pipeline(monkeypatch, engine, nan_for):
             return np.full((6, 6), np.nan), NAN, NAN, NAN, NAN, NAN
         return np.full((6, 6), 1 / 36), 0.4, 0.3, 0.3, 0.5, 0.5
 
+    monkeypatch.setattr("src.config.MODEL_PATH", path)
     monkeypatch.setattr(main, "init_db", lambda *_a, **_k: None)
     monkeypatch.setattr(main, "get_engine", lambda *_a, **_k: engine)
     monkeypatch.setattr(main, "_db_is_empty", lambda: False)
@@ -146,8 +147,15 @@ def _run_pipeline(monkeypatch, engine, nan_for):
         lambda: dict(matches_processed=0, odds_inserted=0, odds_updated=0,
                      sports_skipped_cache=0, sports_processed=0),
     )  # fmt: skip
-    monkeypatch.setattr(GoalEngine, "fit_from_matches", lambda self, session: None)
-    monkeypatch.setattr(GoalEngine, "predict_match", predict_match)
+    if path == "dc":
+        monkeypatch.setattr(GoalEngine, "fit_from_matches", lambda self, session: None)
+        monkeypatch.setattr(GoalEngine, "predict_match", predict_match)
+    else:  # the real Elo model; Dixon-Coles must not be touched
+
+        def must_not_fit(self, session):
+            raise AssertionError("Dixon-Coles was fitted on the Elo path")
+
+        monkeypatch.setattr(GoalEngine, "fit_from_matches", must_not_fit)
     main.run_pipeline()
 
 
@@ -208,3 +216,29 @@ def test_the_pipeline_never_deletes_a_settled_prediction(engine, monkeypatch) ->
 
     with Session(engine) as session:
         assert session.scalar(select(Prediction.id).where(Prediction.match_id == "bad"))
+
+
+def test_the_elo_pipeline_rebuilds_ratings_then_predicts_without_fitting(
+    engine, monkeypatch
+) -> None:
+    from src.models import TeamRating
+
+    with Session(engine) as session:
+        _seed(session, "up")
+        played = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=5)
+        session.add(Match(id="done", date=played, home_team="up-home", away_team="up-away",
+                          home_score=3, away_score=0, status="completed"))  # fmt: skip
+        session.commit()
+
+    _run_pipeline(monkeypatch, engine, nan_for="zzz", path="elo")
+
+    with Session(engine) as session:
+        ratings = {
+            r.team_name: r.elo_rating for r in session.scalars(select(TeamRating))
+        }
+        pred = session.scalars(select(Prediction)).one()
+    assert (
+        ratings["up-home"] > 1500.0 > ratings["up-away"]
+    )  # rebuilt from the completed match
+    assert pred.home_prob > pred.away_prob  # the Elo forecast saw those ratings
+    assert pred.home_prob + pred.draw_prob + pred.away_prob == pytest.approx(1.0)

@@ -71,6 +71,13 @@ DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
 # src/api/serializers.py, the only place tier logic lives.
 BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
 
+# Which model produces the served 1X2 probabilities (main.py and /predict):
+#   elo  Elo -> expected goals -> independent Poisson (src/predict.py). Default.
+#   dc   the fitted Dixon-Coles engine (src/poisson_model.py); the challenger.
+MODEL_PATH = os.getenv("MODEL_PATH", "elo").strip().lower()
+if MODEL_PATH not in ("elo", "dc"):
+    raise ValueError(f"MODEL_PATH must be 'elo' or 'dc', got {MODEL_PATH!r}")
+
 # A team needs this many completed matches in the fit before a prediction involving
 # it is trusted. Used by the backtest; the serving rule is wired separately.
 MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")
@@ -149,7 +156,9 @@ DEFAULT_BANKROLL = _float("DEFAULT_BANKROLL", "1000.0")
 
 # Feature engineering (Poisson λ adjustments)
 FORM_WINDOW = max(3, _int("FORM_WINDOW", "10"))
-FEATURES_ENABLED = _bool("FEATURES_ENABLED", True)
+# Off by default: in the walk-forward backtest the form/H2H/rest multipliers scored
+# slightly worse than the model without them (reports/backtest_2026-12-14.md).
+FEATURES_ENABLED = _bool("FEATURES_ENABLED", False)
 FORM_WEIGHT = _float("FORM_WEIGHT", "0.08")
 H2H_WEIGHT = _float("H2H_WEIGHT", "0.06")
 REST_SHORT_DAYS = _int("REST_SHORT_DAYS", "3")

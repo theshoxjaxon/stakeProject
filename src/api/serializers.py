@@ -39,7 +39,7 @@ from src.outcomes import normalize_outcome
 
 # Single source of truth for the model identifier — the legacy /predict
 # endpoint imports this too, rather than hardcoding its own copy.
-MODEL_VERSION = "dixon-coles-v1"
+MODEL_VERSION = "dixon-coles-v1" if config.MODEL_PATH == "dc" else "elo-poisson-v1"
 
 _FREE_TIER_DELAY = timedelta(hours=24)
 

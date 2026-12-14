@@ -31,6 +31,8 @@ from src.api.routers import auth as auth_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
 from src.api.serializers import MODEL_VERSION, serialize_prediction
+from src import config, predictor
+from src.backfill import rebuild_elo_ratings
 from src.config import DOCS_ENABLED
 from src.match_queries import (
     BetSortField,
@@ -70,7 +72,7 @@ if DASHBOARD_ORIGIN == "*" or "," in DASHBOARD_ORIGIN:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
-    Fit the Dixon-Coles GoalEngine at startup.
+    Fit the Dixon-Coles GoalEngine at startup (only when MODEL_PATH=dc).
 
     Does NOT create/migrate schema — that's alembic's job, run as an
     explicit deploy step (`alembic upgrade head`) before the app starts.
@@ -79,6 +81,14 @@ async def lifespan(app: FastAPI):
     outright on a fresh DB that hasn't been migrated yet.
     """
     goal_engine = GoalEngine()
+
+    if config.MODEL_PATH != "dc":
+        # The Elo model reads team_ratings (rebuilt by main.py / the settle cycle);
+        # there is nothing to fit, so a fit failure cannot even happen.
+        logger.info("MODEL_PATH=elo: serving the Elo model; Dixon-Coles is not fitted.")
+        app.state.goal_engine = goal_engine
+        yield
+        return
 
     try:
         with Session(db_engine) as session:
@@ -369,13 +379,14 @@ def predict(
     db: Session = Depends(get_db),
 ) -> PredictResponse:
     """
-    Run the Dixon-Coles GoalEngine for a single fixture and return probabilities.
+    Run the configured model (`MODEL_PATH`) for a single fixture and return probabilities.
 
     **Model behaviour:**
-    - Teams in the fitted model use MLE attack/defence parameters.
-    - Teams *not* in the model fall back to Elo-derived λ (cold-start bridge).
-    - Passing `kickoff` activates form, H2H, rest, xG regression, and injury
-      penalty adjustments on top of the base λ.
+    - `elo` (default): Elo ratings → expected goals → independent Poisson, optionally
+      rescaled by `MODEL_TEMPERATURE`.
+    - `dc`: the fitted Dixon-Coles engine; teams *not* in it fall back to Elo-derived λ.
+      With `FEATURES_ENABLED` and a `kickoff`, form, H2H, rest, xG regression and
+      injury adjustments are applied on top of the base λ.
 
     **Response includes:**
     - 1X2 probabilities and fair (de-margined) odds
@@ -383,7 +394,7 @@ def predict(
     - Full 6×6 score probability matrix for custom market construction
     """
     ge: GoalEngine = request.app.state.goal_engine
-    if not ge.teams:
+    if config.MODEL_PATH == "dc" and not ge.teams:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -393,14 +404,10 @@ def predict(
             ),
         )
 
-    features_applied = body.kickoff is not None
-    matrix, p_home, p_draw, p_away, p_over_2_5, p_btts = ge.predict_match(
-        home_team=body.home_team,
-        away_team=body.away_team,
-        session=db,
-        kickoff=body.kickoff,
-        use_features=features_applied,
-    )
+    forecast = predictor.predict(db, body.home_team, body.away_team, body.kickoff, ge)
+    matrix, features_applied = forecast.matrix, forecast.features_applied
+    p_home, p_draw, p_away = forecast.p_home, forecast.p_draw, forecast.p_away
+    p_over_2_5, p_btts = forecast.p_over_2_5, forecast.p_btts
 
     def _fair_odds(prob: float) -> float:
         """1 / p, capped at 999.0 for near-zero probabilities."""
@@ -427,7 +434,7 @@ def predict(
     "/model/refit",
     response_model=RefitResponse,
     tags=["System"],
-    summary="Re-fit GoalEngine from current DB data",
+    summary="Rebuild the served model from current DB data (Elo ratings, or the Dixon-Coles fit)",
     dependencies=[Depends(require_platform_admin), Depends(refit_limit)],
 )
 def refit_model(
@@ -441,6 +448,26 @@ def refit_model(
     model parameters. The updated engine is immediately live for subsequent
     `/predict` requests.
     """
+    if config.MODEL_PATH != "dc":
+        try:
+            rated = rebuild_elo_ratings(db)
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 — same degrade pattern as the dc refit
+            db.rollback()
+            logger.error("Elo rebuild FAILED; keeping the stored ratings.", exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Model refit failed (see the server log); the stored ratings are unchanged.",
+            ) from exc
+        if not rated:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot rebuild Elo ratings: no completed matches in the database.",
+            )
+        return RefitResponse(
+            teams_fitted=rated, message=f"Elo ratings rebuilt for {rated} teams."
+        )
+
     # Fit a fresh engine and swap it in only on success, so a failed refit
     # (DB error while saving, a diverging optimiser, ...) leaves the previous
     # engine serving, exactly as a failed startup fit leaves the API up.

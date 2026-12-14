@@ -132,3 +132,9 @@ def test_a_failed_optimisation_leaves_the_engine_unfitted(monkeypatch) -> None:
         ge.fit_from_matches(session)
 
     assert ge.teams == []
+
+
+@pytest.fixture(autouse=True)
+def _dixon_coles_path(monkeypatch):
+    """These tests are about the Dixon-Coles challenger (MODEL_PATH=dc)."""
+    monkeypatch.setattr("src.config.MODEL_PATH", "dc")

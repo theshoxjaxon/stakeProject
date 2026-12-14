@@ -75,8 +75,9 @@ def run_settle_cycle(fetch: bool = True) -> dict:
 
     A failed fetch is logged and reported in ``fetch_error``; settlement still runs
     on whatever scores are already stored. Returns
-    {"sports_fetched": [...], "matches_updated": N, "settled": N,
-     "beyond_lookback": N, "fetch_error": str | None}.
+    {"sports_fetched": [...], "matches_updated": N, "settled": N, "elo_teams": N,
+     "beyond_lookback": N, "fetch_error": str | None}. Elo ratings are rebuilt from all
+    completed matches afterwards, so the served model sees the new results.
     """
     init_db(DATABASE_URL)
     engine = get_engine(DATABASE_URL)
@@ -85,6 +86,7 @@ def run_settle_cycle(fetch: bool = True) -> dict:
         "sports_fetched": [],
         "matches_updated": 0,
         "settled": 0,
+        "elo_teams": 0,
         "beyond_lookback": 0,
         "fetch_error": None,
     }
@@ -111,8 +113,12 @@ def run_settle_cycle(fetch: bool = True) -> dict:
             "No finished-looking unsettled predictions: no scores fetched (0 credits)."
         )
 
+    from src.backfill import rebuild_elo_ratings
+
     with Session(engine) as session:
         result["settled"] = settle_pending(session)
+        # New final scores change the ratings the Elo model serves from.
+        result["elo_teams"] = rebuild_elo_ratings(session)
         session.commit()
 
     if result["beyond_lookback"]:

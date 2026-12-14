@@ -479,7 +479,7 @@ class _FakeEngine:
 
     teams = {"Arsenal": object()}
 
-    def predict_match(self, **kwargs):
+    def predict_match(self, *args, **kwargs):
         import numpy as np
 
         return np.full((6, 6), 1 / 36), 0.4, 0.3, 0.3, 0.5, 0.5
@@ -738,3 +738,9 @@ def test_login_limit_is_shared_across_email_case_variants(client):
 
     assert [_login(client, v).status_code for v in variants] == [401] * 5
     _assert_blocked(_login(client, "viCTim@matrix.dev"), 60)
+
+
+@pytest.fixture(autouse=True)
+def _dixon_coles_path(monkeypatch):
+    """These tests are about the Dixon-Coles challenger (MODEL_PATH=dc)."""
+    monkeypatch.setattr("src.config.MODEL_PATH", "dc")
