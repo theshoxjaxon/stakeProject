@@ -86,7 +86,7 @@ if MODEL_TEMPERATURE <= 0:
 
 # A team needs this many completed matches before a forecast involving it is published:
 # main.py stores none for such a fixture, and the backtest scores the same population.
-MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")  # fewer completed matches: no forecast is published
+MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")
 
 # Proxies in front of the app that each APPEND to X-Forwarded-For. The client
 # is the entry that many hops from the RIGHT (the left side is client-forgeable).
