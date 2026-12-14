@@ -23,8 +23,9 @@ from src.api.deps import (
     require_plan,
     require_role,
 )
+from src.billing.service import grant_and_commit
 from src.core.security import JWT_SECRET, create_access_token, hash_token
-from src.models import ApiKey, Base, Organization
+from src.models import ApiKey, Base, Organization, Subscription
 
 
 # In-memory SQLite can't render the Postgres-only JSONB type used by
@@ -37,7 +38,10 @@ def _compile_jsonb_sqlite(element, compiler, **kw):
 @pytest.fixture()
 def db_session() -> Session:
     engine = create_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine, tables=[Organization.__table__, ApiKey.__table__])
+    Base.metadata.create_all(
+        engine,
+        tables=[Organization.__table__, ApiKey.__table__, Subscription.__table__],
+    )
     with Session(engine) as session:
         yield session
 
@@ -48,13 +52,28 @@ def redis_client() -> fakeredis.FakeRedis:
 
 
 def _make_org(
-    db_session: Session, plan: str = "free", plan_expires_at=None
+    db_session: Session, plan: str = "free", ends_at: datetime | None = None
 ) -> Organization:
-    org = Organization(
-        id=uuid.uuid4(), name="Acme Corp", plan=plan, plan_expires_at=plan_expires_at
-    )
+    """An org on `plan` via a subscription that runs until `ends_at` (default: 30 days)."""
+    org = Organization(id=uuid.uuid4(), name="Acme Corp")
     db_session.add(org)
     db_session.flush()
+    if plan != "free":
+        now = datetime.now(timezone.utc)
+        db_session.add(
+            Subscription(
+                org_id=org.id,
+                plan=plan,
+                starts_at=(
+                    now - timedelta(days=1)
+                    if ends_at is None
+                    else ends_at - timedelta(days=2)
+                ),
+                ends_at=ends_at or now + timedelta(days=30),
+                source="manual",
+            )
+        )
+        db_session.flush()
     return org
 
 
@@ -203,7 +222,7 @@ def test_require_plan_treats_expired_plan_as_free(
     db_session: Session, redis_client: fakeredis.FakeRedis
 ) -> None:
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
-    org = _make_org(db_session, plan="max", plan_expires_at=yesterday)
+    org = _make_org(db_session, plan="max", ends_at=yesterday)
     principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
 
     with pytest.raises(HTTPException) as exc_info:
@@ -212,6 +231,37 @@ def test_require_plan_treats_expired_plan_as_free(
         )
 
     assert exc_info.value.status_code == 402
+
+
+def test_plan_cache_lifetime_stops_at_the_next_plan_change(
+    db_session: Session, redis_client: fakeredis.FakeRedis
+) -> None:
+    """Cached for at most 60s — and never past the moment the plan expires."""
+    soon = datetime.now(timezone.utc) + timedelta(seconds=5)
+    org = _make_org(db_session, plan="pro", ends_at=soon)
+    principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
+
+    require_plan("pro")(principal=principal, db=db_session, redis_client=redis_client)
+
+    assert 0 < redis_client.ttl(f"org_plan:{org.id}") <= 5
+
+
+def test_a_grant_is_seen_by_the_very_next_request(
+    db_session: Session, redis_client: fakeredis.FakeRedis
+) -> None:
+    org = _make_org(db_session, plan="free")
+    principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
+    with pytest.raises(HTTPException):  # free, and now cached as free for 60s
+        require_plan("pro")(
+            principal=principal, db=db_session, redis_client=redis_client
+        )
+
+    grant_and_commit(db_session, redis_client, org.id, "pro", 7, "manual")
+
+    result = require_plan("pro")(
+        principal=principal, db=db_session, redis_client=redis_client
+    )
+    assert result is principal  # not 60 seconds later
 
 
 def test_require_plan_serves_cached_plan_until_cache_cleared(
@@ -254,6 +304,23 @@ def test_rate_limit_allows_under_limit_and_sets_headers(
     assert result is principal
     assert response.headers["X-RateLimit-Limit"] == "100"
     assert response.headers["X-RateLimit-Remaining"] == "99"
+
+
+@pytest.mark.parametrize(
+    "plan, limit", [("free", "100"), ("pro", "10000"), ("max", "100000")]
+)
+def test_the_daily_quota_comes_from_the_plans_entitlements(
+    db_session: Session, redis_client: fakeredis.FakeRedis, plan: str, limit: str
+) -> None:
+    org = _make_org(db_session, plan=plan)
+    principal = Principal(user_id="u1", org_id=str(org.id), role="owner", scopes=[])
+    response = Response()
+
+    enforce_daily_rate_limit(
+        response=response, principal=principal, db=db_session, redis_client=redis_client
+    )
+
+    assert response.headers["X-RateLimit-Limit"] == limit
 
 
 def test_rate_limit_blocks_over_limit_with_429_and_headers(

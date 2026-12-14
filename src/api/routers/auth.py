@@ -19,13 +19,15 @@ from src.api.deps import (
     Principal,
     client_ip,
     current_principal,
-    get_current_plan,
     get_db,
     get_redis,
     login_ip_ceiling,
     rate_limit,
     register_limit,
 )
+from src.billing.entitlements import entitlements_for
+from src.billing.free_league import changeable_at, needs_league_choice
+from src.billing.plans import plan_state
 from src.core.security import (
     RefreshTokenInvalidError,
     RefreshTokenReuseError,
@@ -36,6 +38,7 @@ from src.core.security import (
     rotate_refresh_token,
     verify_password,
 )
+from src.leagues import available_leagues, display_name
 from src.models import Organization, RefreshToken, User
 
 logger = logging.getLogger(__name__)
@@ -67,12 +70,25 @@ class TokenPair(BaseModel):
     token_type: str = "bearer"
 
 
+class LeagueOut(BaseModel):
+    key: str
+    display_name: str
+
+
 class MeResponse(BaseModel):
     user_id: str
     org_id: str
     email: str
     role: str
     plan: str
+    ends_at: datetime | None  # end of the current paid run; None on free
+    entitlements: dict
+    free_league: str | None
+    free_league_display_name: str | None
+    # None = the user may change it right now (or has not chosen yet).
+    free_league_changeable_at: datetime | None
+    needs_league_choice: bool
+    available_leagues: list[LeagueOut]
 
 
 def _issue_token_pair(db: Session, user: User, org: Organization) -> TokenPair:
@@ -190,7 +206,6 @@ def logout(body: LogoutRequest, db: Session = Depends(get_db)) -> None:
 @router.get("/me", response_model=MeResponse)
 def me(
     principal: Principal = Depends(current_principal),
-    plan: str = Depends(get_current_plan),
     db: Session = Depends(get_db),
 ) -> MeResponse:
     """The authenticated dashboard user's profile — not available for API keys."""
@@ -203,10 +218,22 @@ def me(
     if user is None:
         raise HTTPException(status_code=401, detail={"error": "invalid_token"})
 
+    now = datetime.now(timezone.utc)
+    state = plan_state(db, user.org_id, now)
+    entitlements = entitlements_for(state.plan)
     return MeResponse(
         user_id=str(user.id),
         org_id=str(user.org_id),
         email=user.email,
         role=user.role,
-        plan=plan,
+        plan=state.plan,
+        ends_at=state.ends_at,
+        entitlements=entitlements,
+        free_league=user.free_league,
+        free_league_display_name=(
+            display_name(user.free_league) if user.free_league else None
+        ),
+        free_league_changeable_at=changeable_at(user, now),
+        needs_league_choice=needs_league_choice(entitlements, user),
+        available_leagues=[LeagueOut(**league) for league in available_leagues(db)],
     )

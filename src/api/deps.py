@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -31,14 +32,14 @@ from src import config
 from src.config import DATABASE_URL, PLATFORM_ADMIN_ORG_ID, REDIS_URL
 from src.core.security import API_KEY_PREFIX, decode_access_token, hash_token
 from src.database import get_engine
-from src.models import ApiKey, Organization
+from src.billing.entitlements import PLAN_RANK, entitlements_for
+from src.billing.plans import plan_state
+from src.billing.service import plan_cache_key
+from src.models import ApiKey
 
 logger = logging.getLogger(__name__)
 
-_PLAN_RANK = {"free": 0, "pro": 1, "max": 2}
 _PLAN_CACHE_TTL_SECONDS = 60
-
-_DAILY_RATE_LIMITS = {"free": 100, "pro": 10_000, "max": 100_000}
 # Key TTL outlives one UTC day so a key created just before midnight is still
 # cleaned up automatically, without depending on a second write to set it.
 _RATE_LIMIT_KEY_TTL_SECONDS = 2 * 24 * 60 * 60
@@ -175,15 +176,17 @@ def require_platform_admin(
 
 def _effective_org_plan(db: Session, redis_client: redis_lib.Redis, org_id: str) -> str:
     """
-    The org's plan right now — DB is the source of truth, Redis is a 60s cache.
+    The org's plan right now — computed from its subscriptions (the source of truth),
+    with Redis as a cache of at most 60 seconds.
 
-    Never derived from a JWT claim: a plan claim goes stale the instant an
-    org downgrades, and a still-valid access token could outlive that by up
-    to its full 15-minute TTL.
+    Never derived from a JWT claim (there is none), and never from a stored "current
+    plan" flag: it is the highest plan whose subscription period contains now. The cache
+    is dropped on every grant (src/billing/service.py) and its lifetime stops at the next
+    moment the answer can change, so an expiry is seen on time, not up to 60s late.
     """
     # The cache is an optimisation, never a dependency: a Redis failure on
     # either side falls through to the DB read, which is the source of truth.
-    cache_key = f"org_plan:{org_id}"
+    cache_key = plan_cache_key(org_id)
     try:
         cached = redis_client.get(cache_key)
     except redis_lib.RedisError as exc:
@@ -194,29 +197,20 @@ def _effective_org_plan(db: Session, redis_client: redis_lib.Redis, org_id: str)
     if cached is not None:
         return cached
 
-    org = db.get(Organization, uuid.UUID(org_id))
-    if org is None:
-        plan = "free"
-    else:
-        expires_at = org.plan_expires_at
-        if expires_at is not None and _as_utc(expires_at) <= datetime.now(timezone.utc):
-            plan = "free"
-        else:
-            plan = org.plan
+    now = datetime.now(timezone.utc)
+    state = plan_state(db, uuid.UUID(org_id), now)
+    ttl = _PLAN_CACHE_TTL_SECONDS
+    if state.valid_until is not None:
+        seconds_left = math.ceil((state.valid_until - now).total_seconds())
+        ttl = max(1, min(ttl, seconds_left))
 
     try:
-        redis_client.set(cache_key, plan, ex=_PLAN_CACHE_TTL_SECONDS)
+        redis_client.set(cache_key, state.plan, ex=ttl)
     except redis_lib.RedisError as exc:
         logger.warning(
             "plan cache write failed (%s); serving uncached", type(exc).__name__
         )
-    return plan
-
-
-def _as_utc(dt: datetime) -> datetime:
-    """Normalize to aware UTC. Defensive: a naive datetime (e.g. from the SQLite test
-    DB) is read as UTC; Postgres timestamptz columns already come back aware."""
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return state.plan
 
 
 def get_current_plan(
@@ -235,7 +229,7 @@ def get_current_plan(
 
 def require_plan(minimum: str):
     """Dependency factory: 402 unless the org's current plan ranks >= minimum."""
-    minimum_rank = _PLAN_RANK[minimum]
+    minimum_rank = PLAN_RANK[minimum]
 
     def _dependency(
         principal: Principal = Depends(current_principal),
@@ -245,7 +239,7 @@ def require_plan(minimum: str):
         plan = _effective_org_plan(db, redis_client, principal.org_id)
         # An unrecognized cached plan value (e.g. a stale/renamed tier) never
         # grants access — only a known, sufficiently-ranked plan does.
-        if _PLAN_RANK.get(plan, 0) < minimum_rank:
+        if PLAN_RANK.get(plan, 0) < minimum_rank:
             raise HTTPException(
                 status_code=402,
                 detail={"error": "upgrade_required", "required_plan": minimum},
@@ -305,7 +299,7 @@ def enforce_daily_rate_limit(
     which guards login/register/refit and fails closed.
     """
     plan = _effective_org_plan(db, redis_client, principal.org_id)
-    limit = _DAILY_RATE_LIMITS.get(plan, _DAILY_RATE_LIMITS["free"])
+    limit = entitlements_for(plan)["requests_per_day"]
 
     day = datetime.now(timezone.utc).strftime("%Y%m%d")
     key = f"rl:{principal.org_id}:{day}"

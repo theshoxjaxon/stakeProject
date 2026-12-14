@@ -84,9 +84,13 @@ def client():
         ApiKey,
         Base,
         Match,
+        Order,
         Organization,
+        Payment,
+        PlanPrice,
         Prediction,
         RefreshToken,
+        Subscription,
         Team,
         TeamRating,
         User,
@@ -102,6 +106,10 @@ def client():
         Prediction.__table__,
         Team.__table__,
         TeamRating.__table__,
+        PlanPrice.__table__,
+        Order.__table__,
+        Payment.__table__,
+        Subscription.__table__,
     ]
     # StaticPool: every session shares the ONE connection, or each new
     # connection gets its own separate, empty :memory: database.
@@ -141,8 +149,8 @@ def auth_headers(client, monkeypatch):
     """``auth_headers("pro")`` -> Authorization header for a caller in a fresh org.
 
     Rows are written straight to the DB (not via /register, which would force
-    free/owner) and the JWT is minted directly. The JWT's plan claim is
-    ignored by the API, so what's written to organizations.plan is what gates.
+    free/owner) and the JWT is minted directly. A paid plan is a running subscription
+    row, which is what the API reads — the token carries no plan.
     """
     from src.core.security import (
         API_KEY_PREFIX,
@@ -150,7 +158,7 @@ def auth_headers(client, monkeypatch):
         create_access_token,
         generate_api_key,
     )
-    from src.models import ApiKey, Organization, User
+    from src.models import ApiKey, Organization, Subscription, User
 
     def _make(caller):
         if caller in (None, "anonymous"):
@@ -161,9 +169,20 @@ def auth_headers(client, monkeypatch):
             }
         with client.test_sessionmaker() as session:
             plan, role, operator = CALLERS.get(caller, ("pro", "member", False))
-            org = Organization(id=uuid.uuid4(), name=f"{caller} org", plan=plan)
+            org = Organization(id=uuid.uuid4(), name=f"{caller} org")
             session.add(org)
             session.flush()
+            if plan != "free":  # the plan comes from a running subscription
+                now = datetime.now(timezone.utc)
+                session.add(
+                    Subscription(
+                        org_id=org.id,
+                        plan=plan,
+                        starts_at=now - timedelta(days=1),
+                        ends_at=now + timedelta(days=30),
+                        source="manual",
+                    )
+                )
             if caller in ("key", "key_revoked"):
                 raw, hashed = generate_api_key()
                 revoked = (
