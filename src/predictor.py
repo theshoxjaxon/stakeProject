@@ -3,6 +3,7 @@
 MODEL_PATH picks the model:
   elo  Elo -> expected goals -> independent Poisson (src/predict.py). Default.
   dc   the fitted Dixon-Coles GoalEngine (src/poisson_model.py), the challenger.
+MODEL_TEMPERATURE (elo path only) rescales the three probabilities, see calibration.py.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from src import config
+from src.calibration import apply_temperature
 from src.poisson_model import GoalEngine
 from src.predict import (
     get_model_probabilities,
@@ -55,6 +57,7 @@ def predict(
 
     p_h, p_d, p_a, matrix = get_model_probabilities(session, home_team, away_team)
     matrix = matrix / matrix.sum()
+    p_h, p_d, p_a = apply_temperature((p_h, p_d, p_a), config.MODEL_TEMPERATURE)
     return Forecast(
         matrix, float(p_h), float(p_d), float(p_a),
         float(prob_over_under_25(matrix)[0]), float(prob_both_teams_to_score(matrix)), False,

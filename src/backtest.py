@@ -36,6 +36,7 @@ from sqlalchemy.pool import StaticPool
 
 from src import football_data as fd
 from src import scoring
+from src.calibration import apply_temperature, fit_temperature
 from src.config import MIN_TEAM_MATCHES
 from src.outcomes import outcome_from_scores
 
@@ -351,8 +352,8 @@ def verdict(rows, summary, extra: str = "") -> str:
     )
     others = [m for m in FITTED_MODELS if m != best]
     ties = [SHORT[m] for m in others if ci(best, m)[1] <= 0 <= ci(best, m)[2]]
-    text += "The API serves the Dixon-Coles path (b+): main.py stores it and /predict runs the same engine. "
-    text += f"On this evidence the path to serve is {SHORT[best]}" + (
+    text += "The API serves path (a) by default (MODEL_PATH=elo, FEATURES_ENABLED=false); Dixon-Coles stays as the challenger. "
+    text += f"On this evidence the best path is {SHORT[best]}" + (
         f", although it is not statistically separable from {', '.join(ties)}."
         if ties
         else "."
@@ -360,7 +361,112 @@ def verdict(rows, summary, extra: str = "") -> str:
     return text + extra
 
 
-def render_report(rows, infos, *, args, runtime: float, min_matches: int) -> str:
+def read_predictions_csv(path) -> list[dict]:
+    """Rows written by this module's CLI (probabilities as floats, '' as None)."""
+    import csv
+
+    rows = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            row = {
+                "kickoff": datetime.fromisoformat(r["kickoff"]),
+                "home": r["home"], "away": r["away"], "outcome": int(r["outcome"]),
+                "excluded": r["excluded"] == "True",
+            }  # fmt: skip
+            for m in MODELS:
+                vals = [r[f"{m}_{s}"] for s in "HDA"]
+                row[m] = None if vals[0] == "" else tuple(float(v) for v in vals)
+            rows.append(row)
+    return rows
+
+
+def before_after_section(kept, before_rows) -> list[str]:
+    """Dixon-Coles before (earlier run's CSV) vs after (this run), on the same matches."""
+
+    def key(r):
+        return (r["kickoff"], r["home"], r["away"])
+
+    old = {key(r): r for r in before_rows if not r["excluded"]}
+    common = [r for r in kept if key(r) in old]
+    out = ["## Dixon-Coles fix, before and after", "",
+           f"Same {len(common)} matches, scored before (default SLSQP iteration cap, rho clipped after the fit) and after "
+           "(iteration cap raised, rho bounded inside the optimiser).", "",
+           "| Model | Run | RPS | Log loss | Brier | Top-pick accuracy |", "|---|---|---|---|---|---|"]  # fmt: skip
+    for m in ("dixon_coles", "dixon_coles_features"):
+        for run, rows in (
+            ("before", [old[key(r)] for r in common]),
+            ("after", common),
+        ):
+            s = scoring.summarize(*_arrays(rows, m))
+            out.append(
+                f"| {LABEL[m]} | {run} | {s['rps']:.4f} | {s['log_loss']:.4f} | {s['brier']:.4f} | {s['accuracy']:.1%} |"
+            )
+    return out
+
+
+def _bin_cells(row) -> str:
+    return f"{row['predicted']:.3f} | {row['actual']:.3f}" if row["n"] else "– | –"
+
+
+def calibration_section(kept, split: datetime):
+    """Fit one temperature on matches before `split`, score it on matches from `split` on.
+
+    Returns (markdown lines, study dict). Only path (a) is rescaled.
+    """
+    fit = [r for r in kept if r["kickoff"] < split]
+    held = [r for r in kept if r["kickoff"] >= split]
+    fit_p, fit_o = _arrays(fit, "elo_poisson")
+    temperature = fit_temperature(fit_p, fit_o)
+    held_p, held_o = _arrays(held, "elo_poisson")
+    scaled_p = np.array([apply_temperature(p, temperature) for p in held_p])
+    before, after = scoring.summarize(held_p, held_o), scoring.summarize(
+        scaled_p, held_o
+    )
+    improved = after["log_loss"] < before["log_loss"]
+    study = {"temperature": temperature, "improved": improved, "n_fit": len(fit), "n_held": len(held),
+             "before": before, "after": after}  # fmt: skip
+
+    out = [f"## Temperature calibration of path (a), fitted before {split:%Y-%m-%d}", "",
+           f"p ∝ p^(1/T), renormalised, one parameter. T is fitted by minimising log loss on the {len(fit)} matches before "
+           f"{split:%Y-%m-%d} (walk-forward forecasts, so out-of-sample) and scored on the {len(held)} matches from that date on, "
+           "which played no part in the fit.", "",
+           f"**Fitted T = {temperature:.3f}** (T > 1 flattens an overconfident model).", "",
+           "| Held-out (a) | N | RPS | Log loss | Brier | Top-pick accuracy |", "|---|---|---|---|---|---|"]  # fmt: skip
+    for name, s in (("T = 1 (as is)", before), (f"T = {temperature:.3f}", after)):
+        out.append(
+            f"| {name} | {s['n']} | {s['rps']:.4f} | {s['log_loss']:.4f} | {s['brier']:.4f} | {s['accuracy']:.1%} |"
+        )
+    out += ["", "**Decision:** " + (
+        f"held-out log loss improves ({before['log_loss']:.4f} → {after['log_loss']:.4f}); serve with MODEL_TEMPERATURE={temperature:.3f}."
+        if improved else
+        f"held-out log loss does not improve ({before['log_loss']:.4f} → {after['log_loss']:.4f}); MODEL_TEMPERATURE stays 1.0."
+    ), "", "### Calibration of (a) on the held-out matches", "",
+        "| Predicted bin | N | Predicted (T = 1) | Actual | Predicted (fitted T) | Actual |", "|---|---|---|---|---|---|"]  # fmt: skip
+    raw, scaled = scoring.calibration_table(held_p, held_o), scoring.calibration_table(
+        scaled_p, held_o
+    )
+    for a, b in zip(raw, scaled):
+        if a["n"] or b["n"]:
+            out.append(
+                f"| {a['bin']} | {a['n']} / {b['n']} | {_bin_cells(a)} | {_bin_cells(b)} |"
+            )
+    held_models = {m: scoring.summarize(*_arrays(held, m)) for m in MODELS}
+    out += ["", "### Final serving configuration against the rest, held-out matches only", "",
+            "| Model | N | RPS | Log loss | Brier | Top-pick accuracy |", "|---|---|---|---|---|---|"]  # fmt: skip
+    rows_out = [("(a) Elo → Poisson, T = 1", before)]
+    if improved:
+        rows_out.append((f"**(a) + T = {temperature:.3f} (serving)**", after))
+    rows_out += [(LABEL[m], held_models[m]) for m in MODELS if m != "elo_poisson"]
+    for name, s in rows_out:
+        out.append(
+            f"| {name} | {s['n']} | {s['rps']:.4f} | {s['log_loss']:.4f} | {s['brier']:.4f} | {s['accuracy']:.1%} |"
+        )
+    return out, study
+
+
+def render_report(
+    rows, infos, *, args, runtime: float, min_matches: int, before=None, split=None
+) -> str:
     kept = [r for r in rows if not r["excluded"]]
     n_excl = len(rows) - len(kept)
     summary = summarize_models(kept)
@@ -378,7 +484,7 @@ def render_report(rows, infos, *, args, runtime: float, min_matches: int) -> str
         f"- Dixon-Coles fits that converged: {ok} of {len(infos)}. A failed fit leaves the engine unfitted, so those windows' "
         "(b)/(b+) forecasts are the Elo fallback, exactly as main.py would produce.",
         (
-            f"- rho across converged fits: {min(rhos):+.3f} to {max(rhos):+.3f}; at the ±0.19 clip in "
+            f"- rho across converged fits: {min(rhos):+.3f} to {max(rhos):+.3f}; on the ±0.19 optimiser bound in "
             f"{sum(abs(r) >= 0.1899 for r in rhos)} of {len(rhos)}."
             if rhos
             else "- No fit converged."
@@ -388,9 +494,8 @@ def render_report(rows, infos, *, args, runtime: float, min_matches: int) -> str
         f"{len(kept)}; every model and baseline is scored on exactly those matches.",
         f"- The form/H2H/rest multipliers changed the Dixon-Coles forecast in "
         f"{np.mean([r['dixon_coles'] != r['dixon_coles_features'] for r in kept]):.0%} of matches (0% would mean they silently did nothing).",
-        "- Which path the API serves: the fitted Dixon-Coles engine (b+). `main.py` computes the stored predictions "
-        "(`/history`, `/v1/predictions/*`) with `GoalEngine.predict_match(..., use_features=True)`, and `/predict` runs the "
-        "same engine. Path (a) in `predict.py` is only used by the `python -m src.predict` CLI and `src/report.py`.",
+        "- Which path the API serves: `MODEL_PATH` (default `elo`, path (a)) in `main.py` and `/predict`; `dc` serves the fitted "
+        "Dixon-Coles engine; `FEATURES_ENABLED` (default false) switches the multipliers of (b+). `MODEL_TEMPERATURE` rescales (a).",
         "- The market is a benchmark only; it is never an input to any model.",
         "",
         "## Verdict",
@@ -401,7 +506,7 @@ def render_report(rows, infos, *, args, runtime: float, min_matches: int) -> str
             extra=(
                 (
                     f" Caveats: the Dixon-Coles fit failed to converge in {len(infos) - ok} of {len(infos)} weekly windows "
-                    f"(forecasts there fall back to Elo), and rho sat on its ±0.19 clip in {sum(abs(r) >= 0.1899 for r in rhos)} of "
+                    f"(forecasts there fall back to Elo), and rho sat on its ±0.19 bound in {sum(abs(r) >= 0.1899 for r in rhos)} of "
                     f"{len(rhos)} converged fits, so its draw adjustment is not stable."
                 )
                 if rhos
@@ -463,6 +568,10 @@ def render_report(rows, infos, *, args, runtime: float, min_matches: int) -> str
             out.append(
                 f"| {i['win_start']:%Y-%m-%d} | {i['n_train']} | {i.get('fit_message') or 'n/a'} |"
             )
+    if before:
+        out += ["", *before_after_section(kept, before)]
+    if split:
+        out += ["", *calibration_section(kept, split)[0]]
     unfiltered = summarize_models(rows)
     out += [
         "",
@@ -495,6 +604,16 @@ def main(argv=None) -> int:
         "--max-windows", type=int, default=None, help="stop early (timing runs)"
     )
     ap.add_argument("--out", default="reports")
+    ap.add_argument(
+        "--name", default=None, help="report file stem (default backtest_<today>)"
+    )
+    ap.add_argument(
+        "--before-csv",
+        default=None,
+        help="an earlier run's predictions CSV, for the before/after table",
+    )
+    ap.add_argument("--calibrate-from", default="2026-07-01",
+                    help="fit the temperature on matches before this date, score it from this date on")  # fmt: skip
     args = ap.parse_args(argv)
 
     games = load_games(args.leagues, args.seasons)
@@ -511,17 +630,20 @@ def main(argv=None) -> int:
     rows, infos = walk_forward(games, eval_from, eval_to, refit=args.refit, min_matches=args.min_team_matches,
                                workers=args.workers, maxiter=args.maxiter, progress=progress)  # fmt: skip
     runtime = time.perf_counter() - t0
+    before = read_predictions_csv(args.before_csv) if args.before_csv else None
     report = render_report(
-        rows, infos, args=args, runtime=runtime, min_matches=args.min_team_matches
-    )
+        rows, infos, args=args, runtime=runtime, min_matches=args.min_team_matches,
+        before=before, split=datetime.fromisoformat(args.calibrate_from),
+    )  # fmt: skip
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"backtest_{date.today().isoformat()}.md"
+    stem = args.name or f"backtest_{date.today().isoformat()}"
+    path = out_dir / f"{stem}.md"
     path.write_text(report, encoding="utf-8")
     import csv
 
     with open(
-        out_dir / f"backtest_{date.today().isoformat()}_predictions.csv",
+        out_dir / f"{stem}_predictions.csv",
         "w",
         newline="",
         encoding="utf-8",

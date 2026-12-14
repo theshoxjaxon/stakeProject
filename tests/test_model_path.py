@@ -61,7 +61,10 @@ def _ratings(session) -> dict:
 # --- predictor --------------------------------------------------------------------
 
 
-def test_the_elo_path_serves_predict_py_probabilities(session) -> None:
+def test_the_elo_path_serves_predict_py_probabilities(session, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "src.config.MODEL_TEMPERATURE", 1.0
+    )  # compare against the raw model
     session.add_all([TeamRating(team_name="Arsenal", elo_rating=1600.0),
                      TeamRating(team_name="Chelsea", elo_rating=1500.0)])  # fmt: skip
     session.commit()

@@ -204,7 +204,7 @@ bookmaker line ──▶ remove_margin() ──▶ fair probs ──▶ edge ─
 
 **Which model is served.** `MODEL_PATH` (`src/predictor.py`, used by `main.py` and `/predict`)
 picks it. The default, `elo`, is path (a): Elo ratings → expected goals → independent
-Poisson (`src/predict.py`).
+Poisson (`src/predict.py`), rescaled by one fitted temperature (`MODEL_TEMPERATURE`, 1.147).
 `dc` serves the Dixon-Coles engine below, the challenger, which the backtest keeps scoring.
 The walk-forward backtest (`reports/backtest_2026-12-14_serving.md`) could not separate
 the two statistically. The Elo ratings are rebuilt from **all** completed matches (oldest
@@ -481,6 +481,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
 | `MODEL_PATH` | `elo` | served model: `elo` (Elo → Poisson) or `dc` (Dixon-Coles challenger) |
+| `MODEL_TEMPERATURE` | `1.147` | elo path: p ∝ p^(1/T); fitted pre-2026-07-01, improved held-out log loss; 1.0 = off |
 | `FEATURES_ENABLED` | `false` | form/H2H/rest/xG/injury multipliers (dc path only; scored worse in the backtest) |
 | `FORM_WINDOW` / `FORM_WEIGHT` / `H2H_WEIGHT` | 10 / 0.08 / 0.06 | feature strengths |
 | `REST_SHORT_DAYS` / `REST_FATIGUE_FACTOR` | 3 / 0.97 | fatigue rule |
