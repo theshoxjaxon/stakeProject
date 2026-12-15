@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -56,19 +55,15 @@ from src.tournaments import get_active_tournaments
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# CORS — exactly one dashboard origin, credentials allowed. Never a wildcard
-# or a list here: allow_credentials=True with allow_origins=["*"] leaks
+# CORS — an explicit list of at most 3 exact dashboard origins, credentials allowed.
+# Never a wildcard: allow_credentials=True with allow_origins=["*"] leaks
 # cross-origin credentialed requests to any site (browsers reject the literal
 # "*" combination, but there's no reason to rely on that as the only guard).
+# A bad or missing (outside development) DASHBOARD_ORIGINS stops the app here,
+# at import, instead of serving with the wrong policy.
 # ---------------------------------------------------------------------------
 
-DASHBOARD_ORIGIN = os.getenv("DASHBOARD_ORIGIN", "http://localhost:5173").strip()
-if DASHBOARD_ORIGIN == "*" or "," in DASHBOARD_ORIGIN:
-    raise RuntimeError(
-        "DASHBOARD_ORIGIN must be a single, exact origin — never '*' or a "
-        "comma-separated list — because CORS is configured with "
-        "allow_credentials=True."
-    )
+DASHBOARD_ORIGINS = config.dashboard_origins()
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +150,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[DASHBOARD_ORIGIN],
+    allow_origins=DASHBOARD_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

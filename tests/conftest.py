@@ -18,6 +18,7 @@ os.environ.update(
         "ENVIRONMENT": "development",
         "TRUSTED_PROXY_HOPS": "1",
         "BETTING_FIELDS_ENABLED": "false",
+        "DASHBOARD_ORIGINS": "http://localhost:5173,https://app.example.com",
         "PLATFORM_ADMIN_ORG_ID": "",
         "LOGIN_RATE_LIMIT": "5",
         "LOGIN_IP_RATE_LIMIT": "20",

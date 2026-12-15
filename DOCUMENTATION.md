@@ -458,8 +458,9 @@ swaps it in only on success: a failed refit returns **503** "Model refit failed"
 previous model keeps serving; no data to fit on is still **422**). If the startup fit
 fails for any reason the server still boots: the error is logged, `/predict`
 returns 503 "model not ready", and everything that serves stored predictions
-(`/upcoming`, `/history`, `/v1/predictions/*`) keeps working. CORS allows exactly
-one origin, `DASHBOARD_ORIGIN`.
+(`/upcoming`, `/history`, `/v1/predictions/*`) keeps working. CORS allows only the
+origins listed in `DASHBOARD_ORIGINS` (comma-separated, exact `scheme://host[:port]`, at
+most 3, never `*`); a bad list — or none, outside development — stops the API at start.
 
 ### Deploying on Render
 
@@ -471,7 +472,7 @@ uvicorn src.api:app --host 0.0.0.0 --port $PORT --no-proxy-headers
 
 Run `alembic upgrade head` as the pre-deploy step; the app does not migrate. Set
 `ENVIRONMENT=production` explicitly (it is also the default), `JWT_SECRET`,
-`DASHBOARD_ORIGIN`, `REDIS_URL` and `PLATFORM_ADMIN_ORG_ID`.
+`DASHBOARD_ORIGINS`, `REDIS_URL` and `PLATFORM_ADMIN_ORG_ID`.
 
 **Why `--no-proxy-headers`.** Behind a proxy, `request.client` is the proxy's
 address, so the login/register limiters would share ONE bucket for every user.

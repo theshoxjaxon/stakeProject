@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -64,6 +65,57 @@ PLATFORM_ADMIN_ORG_ID = os.getenv("PLATFORM_ADMIN_ORG_ID", "").strip().lower()
 _DEV_ENVIRONMENTS = {"development", "dev", "local", "test"}
 ENVIRONMENT = os.getenv("ENVIRONMENT", "production").strip().lower()
 DOCS_ENABLED = ENVIRONMENT in _DEV_ENVIRONMENTS
+
+# CORS: the dashboard origins allowed to call the API with credentials. An explicit list
+# of at most MAX_DASHBOARD_ORIGINS exact origins — never "*" (credentialed requests from
+# any site) and no patterns. Parsed by the API at import (src/api), not here, so the
+# pipeline jobs (main.py, settle_cycle) never need it. Unset: the local dev origin in
+# development, and a refusal to boot anywhere else — a forgotten variable must not
+# silently leave production pointing at localhost.
+MAX_DASHBOARD_ORIGINS = 3
+DEV_DASHBOARD_ORIGIN = "http://localhost:5173"
+_ORIGIN_RE = re.compile(
+    r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?$"
+)
+
+
+def parse_dashboard_origins(raw: str | None, environment: str) -> list[str]:
+    """DASHBOARD_ORIGINS -> a validated list of exact origins; ValueError otherwise."""
+    raw = (raw or "").strip()
+    if not raw:
+        if environment in _DEV_ENVIRONMENTS:
+            return [DEV_DASHBOARD_ORIGIN]
+        raise ValueError(
+            "DASHBOARD_ORIGINS is not set. Outside development it must list the "
+            "dashboard origin(s), e.g. https://app.example.com"
+        )
+    origins: list[str] = []
+    for entry in (part.strip() for part in raw.split(",")):
+        if not entry:
+            raise ValueError("DASHBOARD_ORIGINS has an empty entry (stray comma?)")
+        if "*" in entry:
+            raise ValueError(
+                "DASHBOARD_ORIGINS must list exact origins; '*' is never allowed "
+                "because CORS is configured with allow_credentials=True"
+            )
+        if not _ORIGIN_RE.match(entry):
+            raise ValueError(
+                f"DASHBOARD_ORIGINS entry {entry!r} is not an origin: use "
+                "scheme://host[:port] with no path or trailing slash"
+            )
+        if entry not in origins:
+            origins.append(entry)
+    if len(origins) > MAX_DASHBOARD_ORIGINS:
+        raise ValueError(
+            f"DASHBOARD_ORIGINS lists {len(origins)} origins; the maximum is "
+            f"{MAX_DASHBOARD_ORIGINS}"
+        )
+    return origins
+
+
+def dashboard_origins() -> list[str]:
+    return parse_dashboard_origins(os.getenv("DASHBOARD_ORIGINS"), ENVIRONMENT)
+
 
 # Betting fields in the prediction API (fair odds, edge %, recommended selection,
 # kelly stake %). Off for launch: the model's numbers are served, the betting

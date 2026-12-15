@@ -123,9 +123,9 @@ def _run_smoke(
 def test_smoke_passes_against_a_healthy_deployment(
     live_server, smoke_account, seeded_prediction
 ):
-    from src.api import DASHBOARD_ORIGIN
+    from src.api import DASHBOARD_ORIGINS
 
-    result = _run_smoke(live_server, DASHBOARD_ORIGIN)
+    result = _run_smoke(live_server, DASHBOARD_ORIGINS[0])
 
     print(result.stdout)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -136,7 +136,7 @@ def test_smoke_passes_against_a_healthy_deployment(
 def test_smoke_fails_when_the_dashboard_origin_is_not_the_allowed_one(
     live_server, smoke_account, seeded_prediction
 ):
-    """A misconfigured DASHBOARD_ORIGIN is exactly what this script must catch."""
+    """A misconfigured DASHBOARD_ORIGINS is exactly what this script must catch."""
     result = _run_smoke(live_server, "https://not-the-dashboard.example")
 
     assert result.returncode == 1
@@ -175,9 +175,9 @@ def test_smoke_fails_cleanly_when_the_account_does_not_exist(live_server):
 def test_smoke_on_a_free_account_expects_402_for_api_keys(
     live_server, smoke_account, seeded_prediction
 ):
-    from src.api import DASHBOARD_ORIGIN
+    from src.api import DASHBOARD_ORIGINS
 
-    result = _run_smoke(live_server, DASHBOARD_ORIGIN)
+    result = _run_smoke(live_server, DASHBOARD_ORIGINS[0])
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS  POST /v1/org/api-keys -> 402" in result.stdout
@@ -187,9 +187,9 @@ def test_smoke_on_a_free_account_expects_402_for_api_keys(
 def test_smoke_on_a_max_account_runs_the_whole_api_key_lifecycle(
     live_server, smoke_account_max, seeded_prediction
 ):
-    from src.api import DASHBOARD_ORIGIN
+    from src.api import DASHBOARD_ORIGINS
 
-    result = _run_smoke(live_server, DASHBOARD_ORIGIN)
+    result = _run_smoke(live_server, DASHBOARD_ORIGINS[0])
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS  POST /v1/org/api-keys -> 201" in result.stdout
@@ -220,13 +220,15 @@ def _load_smoke():
 def _smoke_in_process(base_url, monkeypatch, wrap):
     """Run smoke.main() in this process with `wrap(real_request)` around every HTTP call,
     so a test can inject a network failure or a malformed body mid-run."""
-    from src.api import DASHBOARD_ORIGIN
+    from src.api import DASHBOARD_ORIGINS
 
     real = requests.Session.request
     monkeypatch.setattr(requests.Session, "request", wrap(real))
     monkeypatch.setenv("SMOKE_EMAIL", SMOKE_EMAIL)
     monkeypatch.setenv("SMOKE_PASSWORD", SMOKE_PASSWORD)
-    return _load_smoke().main(["--base-url", base_url, "--origin", DASHBOARD_ORIGIN])
+    return _load_smoke().main(
+        ["--base-url", base_url, "--origin", DASHBOARD_ORIGINS[0]]
+    )
 
 
 def test_smoke_revokes_its_key_and_refresh_token_when_the_run_aborts(
