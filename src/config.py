@@ -41,14 +41,28 @@ _DEFAULT_DATABASE_URL = (
 )
 
 
-def _database_url() -> str:
-    raw = os.getenv("DATABASE_URL", "").strip() or _DEFAULT_DATABASE_URL
+def normalize_database_url(raw: str) -> str:
+    """A bare ``postgresql://`` (or ``postgres://``) URL, which is what Railway, Neon and
+    most hosts hand out, means psycopg2 here. SQLAlchemy 2.1 changed the bare scheme to
+    psycopg 3, which is not installed, so say the driver explicitly. A URL that already
+    names a driver (``postgresql+psycopg2://``, ``postgresql+psycopg://``) is left alone.
+    Raises ValueError for any other database.
+    """
     from sqlalchemy.engine.url import make_url
 
     u = make_url(raw)
-    if u.get_backend_name() != "postgresql":
+    if u.get_backend_name() not in ("postgresql", "postgres"):
         raise ValueError("Only postgresql DATABASE_URL is supported in this project.")
+    if u.drivername in ("postgresql", "postgres"):
+        return u.set(drivername="postgresql+psycopg2").render_as_string(
+            hide_password=False
+        )
     return raw
+
+
+def _database_url() -> str:
+    raw = os.getenv("DATABASE_URL", "").strip() or _DEFAULT_DATABASE_URL
+    return normalize_database_url(raw)
 
 
 DATABASE_URL = _database_url()

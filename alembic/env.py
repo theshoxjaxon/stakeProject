@@ -24,7 +24,9 @@ def get_url() -> str:
     """Prefer the DATABASE_URL env var (e.g. CI); otherwise the app's configured default."""
     env_url = os.getenv("DATABASE_URL")
     if env_url:
-        return env_url
+        from src.config import normalize_database_url
+
+        return normalize_database_url(env_url)
     from src.config import DATABASE_URL
 
     return DATABASE_URL
