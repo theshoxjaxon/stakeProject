@@ -369,10 +369,16 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 | GET | `/healthz` | liveness probe (process is up; checks nothing else) |
 | GET | `/readyz` | readiness probe (DB + Redis reachable; 503 otherwise) |
 | GET | `/tournaments/active` | in-season tournaments (for frontend tabs) |
-| GET | `/upcoming?horizon_days=7` | future fixtures incl. `sport_key` |
-| GET | `/history?sort_dir=desc&settled_only=true&limit=100&offset=0` | predictions, paginated, newest kickoff first; `limit` 1–500, `offset` ≥ 0 |
+| GET | `/upcoming?horizon_days=7` | future fixtures incl. `sport_key`; each row says whether its league is `locked` for you |
+| GET | `/history?sort_dir=desc&settled_only=true&limit=100&offset=0` | predictions, paginated, newest kickoff first; `limit` 1–500, `offset` ≥ 0; `next_offset` in the response |
 | POST | `/predict` `{home_team, away_team, kickoff?}` | on-demand Dixon-Coles prediction, full score matrix (pro plan) |
 | POST | `/model/refit` | re-fit the engine without restarting (platform operator only) |
+| GET | `/v1/predictions/today`, `/v1/predictions/{id}` | the next 24h of predictions / one prediction (402 if its league is locked for you) |
+| GET | `/v1/auth/me` | profile + `plan`, `ends_at`, `entitlements`, `free_league`, `free_league_changeable_at`, `needs_league_choice`, `available_leagues` (`{key, display_name}`) |
+| PUT | `/v1/me/free-league` `{league}` | choose the one league a free plan sees in full |
+| GET | `/v1/billing/plans` | public catalog: entitlements + prices (integer tiyin and a display string) |
+| GET | `/v1/billing/subscription` | your org's current plan, when it ends, and its history |
+| POST | `/v1/admin/billing/grant` `{org_id, plan, days, reason}` | give an org a plan by hand (platform operator only) |
 | GET | `/v1/admin/debug/client-ip` | what the rate limiters key on for this request (platform operator only; delete once verified) |
 
 `/history` has no `sort_by`: it is always ordered by kickoff, then id, so pages
@@ -380,9 +386,59 @@ never repeat or skip rows. Sending `sort_by` returns **422** (ordering by profit
 or result would leak a hidden order). Every plan gets the score, the actual
 result (`H`/`D`/`A`), the model's predicted outcome, its probability and
 `prediction_correct`; `was_win` and `profit` (max's `settlement` block) are
-betting fields: max-only, and only served when `BETTING_FIELDS_ENABLED` is on. Free callers see
-the predicted outcome and probability only once the 24h probability delay is over.
+betting fields, only served when `BETTING_FIELDS_ENABLED` is on.
 `/health` was removed — use `/healthz`.
+
+### Plans, entitlements and locked leagues
+
+Plans are `free`, `pro` and `max` (`max` was `premium`). **What a plan includes is the
+`ENTITLEMENTS` table in `src/config.py`**; code gates on its keys (`leagues`,
+`requests_per_day`, `delay_hours`, `deep_stats`, `betting_fields`, `ai_preview`,
+`api_keys`, `early_hours`), never on a plan name. `early_hours` is stored and returned by
+`/me` but **not enforced yet** (and `ai_preview` has no data yet), so neither is in the
+public catalog.
+
+| | free | pro | max |
+|---|---|---|---|
+| leagues | the one you choose | all | all |
+| requests / day | 100 | 10 000 | 100 000 |
+| deep stats (`model_version`, `settlement`) | – | – | yes |
+| betting fields (behind `BETTING_FIELDS_ENABLED`) | – | yes | yes |
+| create API keys | – | – | yes |
+| price (UZS) | 0 | 67 000 / week, 200 000 / month | 150 000 / week, 500 000 / month |
+
+**An org's plan is computed, never stored**: the highest plan among its `subscriptions`
+rows with `starts_at <= now < ends_at`, else free (there is no expiry job; the old
+`organizations.plan` columns are deprecated and read by nothing). Every way of getting
+a plan goes through `grant_subscription` (`src/billing/plans.py`):
+
+- the same plan **stacks** (a second week starts when the first ends);
+- a **downgrade never shortens** access (buying pro during max starts pro after max);
+- **pro → max** with pro time left ends the pro rows and turns their unused value into
+  whole extra max days (rounded down; priced from the orders involved, or the catalog's
+  monthly price for manual grants) in a separate `upgrade_credit` row — monthly pro with
+  20 of 30 days left buys max for 30 days + 8;
+- stacking a higher plan pushes already-queued lower-plan rows back, so paid time is kept.
+
+Money is an integer in the currency's minor unit (UZS: tiyin, 1 UZS = 100 tiyin); an
+order copies the price at creation, so a catalog change never alters it. The `orders` and
+`payments` tables are ready for checkout and webhooks, which do not exist yet; until they
+do, an operator grants plans with `POST /v1/admin/billing/grant` (the admin's id and the
+reason are stored on the subscription and logged).
+
+**Free plan: one league.** A free user picks a league with `PUT /v1/me/free-league`
+(only leagues that have predictions). Their first choice does not start a clock — that
+leaves one free correction — and every change after that is limited to once per 7 days
+(429 with `available_at`). Predictions in any other league come back as **locked rows**:
+teams, kickoff, league and — once settled — the score, the result and `prediction_correct`
+(the public track record), with every prediction field `null`, `locked: true` and
+`required_plan: "pro"`. A direct `GET /v1/predictions/{id}` of a locked row is **402**.
+Until a free user has chosen, everything is locked and `needs_league_choice` is `true`.
+
+**List endpoints** (`/v1/predictions/today`, `/history`, `/upcoming`) return
+`{items, needs_league_choice, next_offset}`; `next_offset` is `null` on the last page.
+The free tier's old 24-hour probability delay is gone (`delay_hours` is 0 everywhere; the
+mechanism remains as an entitlement).
 
 **Unusable predictions.** A prediction whose probabilities are NaN/inf (a diverged fit)
 is never stored: `main.py` logs it, skips the match and removes the stale unsettled row it
