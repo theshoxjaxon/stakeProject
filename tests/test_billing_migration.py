@@ -9,11 +9,11 @@ can't run these migrations: they use CITEXT, JSONB and gen_random_uuid()).
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import uuid
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import create_engine, text
 
 URL = os.getenv("MIGRATION_TEST_DATABASE_URL", "")
@@ -27,11 +27,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 @pytest.fixture()
-def engine(monkeypatch):
+def engine():
     assert URL.rsplit("/", 1)[-1].endswith(
         "_migtest"
     ), "refusing: not a scratch database"
-    monkeypatch.setenv("DATABASE_URL", URL)
     eng = create_engine(URL)
     with eng.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE"))
@@ -40,10 +39,16 @@ def engine(monkeypatch):
     eng.dispose()
 
 
-def _cfg() -> Config:
-    cfg = Config(os.path.join(ROOT, "alembic.ini"))
-    cfg.set_main_option("script_location", os.path.join(ROOT, "alembic"))
-    return cfg
+def _alembic(*args: str) -> None:
+    """Run the alembic CLI in a subprocess: its env.py reconfigures logging, which would
+    otherwise leak into every later test in the same session."""
+    subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=ROOT,
+        env={**os.environ, "DATABASE_URL": URL, "JWT_SECRET": "migration-test"},
+        check=True,
+        capture_output=True,
+    )
 
 
 def _org(conn, name, plan, expires_sql):
@@ -59,14 +64,14 @@ def _org(conn, name, plan, expires_sql):
 
 
 def test_paid_orgs_get_equivalent_subscriptions_and_rollback_restores_plans(engine):
-    command.upgrade(_cfg(), BEFORE)
+    _alembic("upgrade", BEFORE)
     with engine.begin() as conn:
         pro_open = _org(conn, "pro-open", "pro", "NULL")
         max_dated = _org(conn, "max-dated", "max", "now() + interval '10 days'")
         _org(conn, "pro-expired", "pro", "now() - interval '1 day'")
         _org(conn, "free", "free", "NULL")
 
-    command.upgrade(_cfg(), "head")
+    _alembic("upgrade", "head")
 
     with engine.connect() as conn:
         subs = conn.execute(
@@ -97,7 +102,7 @@ def test_paid_orgs_get_equivalent_subscriptions_and_rollback_restores_plans(engi
             ("pro", "month", 30, "UZS", 20_000_000),
         ]
 
-    command.downgrade(_cfg(), BEFORE)
+    _alembic("downgrade", BEFORE)
     with engine.connect() as conn:
         plans = dict(conn.execute(text("SELECT name, plan FROM organizations")).all())
         assert plans == {
@@ -111,4 +116,4 @@ def test_paid_orgs_get_equivalent_subscriptions_and_rollback_restores_plans(engi
             is None
         )
 
-    command.upgrade(_cfg(), "head")  # and it applies cleanly again
+    _alembic("upgrade", "head")  # and it applies cleanly again
