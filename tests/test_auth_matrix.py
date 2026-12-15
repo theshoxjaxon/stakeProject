@@ -115,6 +115,7 @@ MATRIX = [
     # public: no credential is read, so even a bad one is ignored -> body validation 422
     *_rows("POST", "/v1/auth/register", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/login", {422: ALL}, json={}),
+    *_rows("POST", "/v1/auth/telegram", {422: ALL}, json={}),  # the signed payload IS the credential
     *_rows("POST", "/v1/auth/refresh", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/logout", {422: ALL}, json={}),
     # --- /v1/predictions: any authenticated plan; tiering is by FIELD

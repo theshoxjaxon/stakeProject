@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src import config
@@ -29,6 +30,11 @@ from src.billing.entitlements import entitlements_for
 from src.billing.access import UserContext, needs_league_choice
 from src.billing.free_league import changeable_at
 from src.billing.plans import plan_state
+from src.core.telegram import (
+    TelegramAuthError,
+    TelegramUser,
+    validate_init_data,
+)
 from src.core.security import (
     RefreshTokenInvalidError,
     RefreshTokenReuseError,
@@ -40,7 +46,7 @@ from src.core.security import (
     verify_password,
 )
 from src.leagues import available_leagues, display_name
-from src.models import Organization, RefreshToken, User
+from src.models import Identity, Organization, RefreshToken, User
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -55,6 +61,11 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+
+class TelegramLoginRequest(BaseModel):
+    # The raw query string Telegram gave the Mini App (window.Telegram.WebApp.initData).
+    init_data: str = Field(..., min_length=1, max_length=4096)
 
 
 class RefreshRequest(BaseModel):
@@ -79,7 +90,7 @@ class LeagueOut(BaseModel):
 class MeResponse(BaseModel):
     user_id: str
     org_id: str
-    email: str
+    email: str | None  # None for a Telegram-only account
     role: str
     plan: str
     ends_at: datetime | None  # end of the current paid run; None on free
@@ -151,11 +162,100 @@ def login(
     if (
         user is None
         or not user.is_active
+        or user.password_hash
+        is None  # a Telegram-only account has no password to check
         or not verify_password(body.password, user.password_hash)
     ):
         raise HTTPException(status_code=401, detail={"error": "invalid_credentials"})
 
     org = db.get(Organization, user.org_id)
+    pair = _issue_token_pair(db, user, org)
+    db.commit()
+    return pair
+
+
+def _telegram_user_and_org(
+    db: Session, tg: TelegramUser
+) -> tuple[User, Organization] | None:
+    identity = db.execute(
+        select(Identity).where(
+            Identity.provider == "telegram", Identity.provider_subject == str(tg.id)
+        )
+    ).scalar_one_or_none()
+    if identity is None:
+        return None
+    # Keep the two display fields fresh; nothing else from the payload is stored.
+    identity.first_name, identity.language_code = tg.first_name, tg.language_code
+    user = db.get(User, identity.user_id)
+    return user, db.get(Organization, user.org_id)
+
+
+@router.post(
+    "/telegram", response_model=TokenPair, dependencies=[Depends(login_ip_ceiling)]
+)
+def telegram_login(
+    body: TelegramLoginRequest,
+    db: Session = Depends(get_db),
+    redis_client=Depends(get_redis),
+) -> TokenPair:
+    """Sign in (or sign up) with a Telegram Mini App's signed `initData`.
+
+    The first login creates a user with no e-mail and no password, a personal free
+    organization and an identity row; later logins find the same user. The client
+    exchanges the payload once for a token pair and then uses /refresh.
+    """
+    if not config.TELEGRAM_BOT_TOKEN:
+        raise HTTPException(
+            status_code=503, detail={"error": "telegram_auth_not_configured"}
+        )
+    try:
+        tg = validate_init_data(
+            body.init_data,
+            config.TELEGRAM_BOT_TOKEN,
+            datetime.now(timezone.utc).timestamp(),
+        )
+    except TelegramAuthError as exc:  # expired and invalid carry different codes
+        raise HTTPException(status_code=401, detail={"error": exc.code}) from exc
+
+    # Per Telegram id, and only AFTER the signature checked out: counting unsigned input
+    # would let anyone burn a victim's allowance by sending their id in a forged payload.
+    rate_limit(
+        redis_client, "telegram", str(tg.id),
+        config.LOGIN_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,
+    )  # fmt: skip
+
+    found = _telegram_user_and_org(db, tg)
+    if found is None:
+        org = Organization(name=(tg.first_name or "Telegram user")[:64])
+        db.add(org)
+        db.flush()
+        user = User(org_id=org.id, email=None, password_hash=None, role="owner")
+        db.add(user)
+        db.flush()
+        db.add(
+            Identity(
+                user_id=user.id,
+                provider="telegram",
+                provider_subject=str(tg.id),
+                first_name=tg.first_name,
+                language_code=tg.language_code,
+            )
+        )
+        try:
+            db.flush()
+        except IntegrityError:
+            # Two first logins raced: the other request created the identity. Use theirs.
+            db.rollback()
+            found = _telegram_user_and_org(db, tg)
+            if found is None:
+                raise
+            user, org = found
+    else:
+        user, org = found
+
+    if not user.is_active:
+        db.rollback()
+        raise HTTPException(status_code=401, detail={"error": "invalid_credentials"})
     pair = _issue_token_pair(db, user, org)
     db.commit()
     return pair

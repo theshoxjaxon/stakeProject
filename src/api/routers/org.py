@@ -41,7 +41,7 @@ def _org_uuid(principal: Principal) -> uuid.UUID:
 
 class MemberOut(BaseModel):
     id: str
-    email: str
+    email: str | None  # None for a Telegram-only member
     role: str
     is_active: bool
 

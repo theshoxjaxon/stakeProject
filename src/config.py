@@ -198,6 +198,10 @@ TRUSTED_PROXY_HOPS = max(0, _int("TRUSTED_PROXY_HOPS", "1"))
 LOGIN_RATE_LIMIT = max(1, _int("LOGIN_RATE_LIMIT", "5"))
 LOGIN_IP_RATE_LIMIT = max(1, _int("LOGIN_IP_RATE_LIMIT", "20"))
 LOGIN_RATE_WINDOW_SECONDS = max(1, _int("LOGIN_RATE_WINDOW_SECONDS", "60"))
+# Telegram Mini App login (POST /v1/auth/telegram): the bot's token signs the payload the
+# client sends; unset, the endpoint answers 503 instead of guessing. It shares the login
+# rate limit, counted per verified Telegram id (and per IP through login_ip_ceiling).
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
 REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))
 # refit: ONE global counter — it protects a shared, CPU-heavy resource.

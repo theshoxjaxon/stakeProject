@@ -84,6 +84,7 @@ def client():
     from src.models import (
         ApiKey,
         Base,
+        Identity,
         Match,
         Order,
         Organization,
@@ -101,6 +102,7 @@ def client():
     tables = [
         Organization.__table__,
         User.__table__,
+        Identity.__table__,
         ApiKey.__table__,
         RefreshToken.__table__,
         Match.__table__,

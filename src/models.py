@@ -375,8 +375,10 @@ class User(Base):
         nullable=False,
         index=True,
     )
-    email: Mapped[str] = mapped_column(CITEXT, nullable=False, unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # NULL for a user who signs in only through an identity provider (Telegram): no fake
+    # address, no password. Postgres allows many NULLs under the unique index.
+    email: Mapped[str | None] = mapped_column(CITEXT, nullable=True, unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     role: Mapped[str] = mapped_column(
         String(20), nullable=False, default="member", server_default="member"
     )
@@ -401,6 +403,37 @@ class User(Base):
 
     __table_args__ = (
         CheckConstraint("role IN ('owner', 'admin', 'member')", name="ck_users_role"),
+    )
+
+
+class Identity(Base):
+    """An external login for a user: (provider, provider_subject) is who the provider says.
+
+    Only what the provider's signed payload gives us and the product needs is kept:
+    the subject id, the first name and the language code. Nothing else from the payload.
+    """
+
+    __tablename__ = "identities"
+
+    id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid_pkg.uuid4
+    )
+    user_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    provider_subject: Mapped[str] = mapped_column(String(64), nullable=False)
+    first_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    language_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_subject", name="uq_identities_subject"),
     )
 
 

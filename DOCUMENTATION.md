@@ -154,7 +154,7 @@ stakeProject/
 │   ├── config.py            # ALL tunables, loaded from .env — single source of config
 │   ├── logger.py            # console + rotating file log, silences noisy HTTP libs
 │   ├── models.py            # SQLAlchemy ORM — single source of schema truth
-│   ├── database.py          # engine factory, SessionLocal, get_session(), init_db()
+│   ├── database.py          # engine factory (pre-ping, 5-min recycle), SessionLocal, get_session(), init_db() = alembic-head check
 │   │
 │   ├── fetch_data.py        # The Odds API: odds + scores sync, credit-protector cache
 │   ├── tournaments.py       # NEW: in-season tournament detection (/v4/sports, cached)
@@ -389,6 +389,24 @@ result (`H`/`D`/`A`), the model's predicted outcome, its probability and
 betting fields, only served when `BETTING_FIELDS_ENABLED` is on.
 `/health` was removed — use `/healthz`.
 
+### Telegram login
+
+`POST /v1/auth/telegram {init_data}` signs a Telegram Mini App user in with the
+`initData` string Telegram gives the page. It is verified with HMAC-SHA256, keyed from
+`TELEGRAM_BOT_TOKEN` (`HMAC("WebAppData", token)`), compared in constant time; unset
+token → **503** `telegram_auth_not_configured`. A payload is accepted for **1 hour** after
+`auth_date` (**401** `telegram_auth_expired`) and up to 5 minutes ahead of the server
+clock; anything else wrong is **401** `invalid_telegram_data`. There is no single-use
+record, so resending a payload inside the hour is fine: the app exchanges it once for a
+token pair and then uses `/refresh`.
+
+The first login creates a user with **no e-mail and no password**, a personal free
+organization, and an `identities` row; only the Telegram id, first name and language code
+are stored. Later logins find the same user. Such an account cannot use `/login`.
+Rate limit: the login ceiling per IP, and the login limit per *verified* Telegram id
+(counted only after the signature passes, so forged payloads cannot spend someone's
+allowance).
+
 ### Plans, entitlements and locked leagues
 
 Plans are `free`, `pro` and `max` (`max` was `premium`). **What a plan includes is the
@@ -532,6 +550,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 |---|---|---|
 | `ODDS_API_KEY` | — | **required** for live fetches |
 | `GEMINI_API_KEY` | — | optional; enables AI advisor |
+| `TELEGRAM_BOT_TOKEN` | — | the Mini App bot's token; signs `initData` for `POST /v1/auth/telegram` (unset: that endpoint is 503) |
 | `AI_ADVISOR_ENABLED` | `true` | master switch for the advisor |
 | `GEMINI_MODEL` | `gemini-3.1-pro-preview` | advisor model id |
 | `DEFAULT_SPORTS` | EPL, La Liga, Bundesliga | always-on competitions |
@@ -580,8 +599,14 @@ ORM models in `src/models.py`; Alembic migrations in `alembic/versions/`.
 | `team_stats` | rolling aggregates cache |
 | `player_injuries` | manual injury/suspension registry feeding the injury penalty |
 
-Fresh install: `venv/bin/python -m alembic upgrade head` (or let `init_db()`
-create tables on first run; Alembic is the authoritative history).
+| `organizations`, `users`, `api_keys`, `refresh_tokens` | tenants and their logins; `users.email` and `password_hash` are NULL for a Telegram-only user |
+| `identities` | external logins: `(provider, provider_subject)` → user (Telegram id, first name, language) |
+| `plan_prices`, `orders`, `payments`, `subscriptions` | billing: the plan an org is on is computed from `subscriptions` |
+
+Fresh install: `venv/bin/python -m alembic upgrade head`. Alembic is the only thing that
+creates or changes the schema: `init_db()` (called by `main.py`, `settle_cycle` and the
+fetch scripts) only **checks** that the database is at the alembic head and raises
+`SchemaNotAtHead` with the current and expected revision otherwise.
 
 ---
 
@@ -732,9 +757,8 @@ more bookmakers, live betting. The marginal value is tiny compared with
    `H/D/A`, delete the rest.
 3. **`src/elo.py` vs `src/elo_model.py`** duplicate Elo math with different
    home-advantage handling. Merge into one module.
-4. **Alembic vs `init_db()` drift.** `init_db` creates tables that bypass
-   migration history; on a fresh clone, run Alembic first. Long-term: make
-   Alembic the only schema creator.
+4. ~~**Alembic vs `init_db()` drift.**~~ Fixed: `init_db` no longer creates tables;
+   it checks the alembic head (run `alembic upgrade head` first).
 5. **Thin test coverage** on I/O paths (fetchers, tournament detector, API).
 6. **`predict.py` / `report.py`** research paths partially overlap the main
    pipeline; fine as scratchpads, but don't let them diverge further.
