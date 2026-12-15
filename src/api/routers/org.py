@@ -19,7 +19,13 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.api.deps import Principal, current_principal, get_db, require_role
+from src.api.deps import (
+    Principal,
+    current_principal,
+    get_db,
+    require_entitlement,
+    require_role,
+)
 from src.core.security import generate_api_key, hash_password
 from src.models import ApiKey, User
 
@@ -159,7 +165,11 @@ def list_api_keys(
     "/api-keys",
     response_model=ApiKeyCreateResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_role("owner", "admin"))],
+    # Role first (403), then the plan (402): only an owner/admin is told what to buy.
+    dependencies=[
+        Depends(require_role("owner", "admin")),
+        Depends(require_entitlement("api_keys")),
+    ],
 )
 def create_api_key(
     body: ApiKeyCreateRequest,

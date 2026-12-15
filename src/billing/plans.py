@@ -29,6 +29,10 @@ class BillingError(ValueError):
     """A grant that cannot be applied (bad plan/days/source, unknown org, wrong order)."""
 
 
+class UnknownOrganization(BillingError):
+    """The org to grant to does not exist."""
+
+
 @dataclass(frozen=True)
 class PlanState:
     plan: str
@@ -183,7 +187,7 @@ def grant_subscription(
         select(Organization.id).where(Organization.id == org_id).with_for_update()
     ).scalar_one_or_none()
     if locked is None:
-        raise BillingError(f"unknown organization {org_id}")
+        raise UnknownOrganization(f"unknown organization {org_id}")
 
     rows = [r for r in _org_rows(session, org_id) if _utc(r.ends_at) > now]
     rank = PLAN_RANK[plan]

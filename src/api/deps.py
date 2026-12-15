@@ -33,7 +33,7 @@ from src.config import DATABASE_URL, PLATFORM_ADMIN_ORG_ID, REDIS_URL
 from src.core.security import API_KEY_PREFIX, decode_access_token, hash_token
 from src.database import get_engine
 from src.billing.access import Access, UserContext
-from src.billing.entitlements import PLAN_RANK, entitlements_for
+from src.billing.entitlements import PLAN_RANK, entitlements_for, lowest_plan_with
 from src.billing.plans import plan_state
 from src.billing.service import plan_cache_key
 from src.models import ApiKey, User
@@ -226,6 +226,30 @@ def get_current_plan(
     (not by endpoint) depend on this instead of require_plan.
     """
     return _effective_org_plan(db, redis_client, principal.org_id)
+
+
+def require_entitlement(key: str):
+    """Dependency factory: 402 unless the org's plan has the boolean entitlement `key`.
+
+    The 402 names the cheapest plan that does, read from the entitlement table — so the
+    answer follows the table, not a plan name written here.
+    """
+    required = lowest_plan_with(lambda e: bool(e.get(key)))
+
+    def _dependency(
+        principal: Principal = Depends(current_principal),
+        db: Session = Depends(get_db),
+        redis_client: redis_lib.Redis = Depends(get_redis),
+    ) -> Principal:
+        plan = _effective_org_plan(db, redis_client, principal.org_id)
+        if not entitlements_for(plan).get(key):
+            raise HTTPException(
+                status_code=402,
+                detail={"error": "upgrade_required", "required_plan": required},
+            )
+        return principal
+
+    return _dependency
 
 
 def get_access(

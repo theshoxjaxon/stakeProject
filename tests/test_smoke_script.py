@@ -71,6 +71,15 @@ def smoke_account(client):
 
 
 @pytest.fixture()
+def smoke_account_max(client, smoke_account, give_plan):
+    """The same account on a max plan: the only one that may create API keys."""
+    login = client.post(
+        "/v1/auth/login", json={"email": SMOKE_EMAIL, "password": SMOKE_PASSWORD}
+    )
+    give_plan(login.json()["access_token"], "max")
+
+
+@pytest.fixture()
 def seeded_prediction(client):
     """One fixture kicking off in 3h, so /v1/predictions/today is not empty.
 
@@ -163,6 +172,31 @@ def test_smoke_fails_cleanly_when_the_account_does_not_exist(live_server):
     assert "Traceback" not in result.stderr
 
 
+def test_smoke_on_a_free_account_expects_402_for_api_keys(
+    live_server, smoke_account, seeded_prediction
+):
+    from src.api import DASHBOARD_ORIGIN
+
+    result = _run_smoke(live_server, DASHBOARD_ORIGIN)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS  POST /v1/org/api-keys -> 402" in result.stdout
+    assert "api key has the sk_live_ prefix" not in result.stdout
+
+
+def test_smoke_on_a_max_account_runs_the_whole_api_key_lifecycle(
+    live_server, smoke_account_max, seeded_prediction
+):
+    from src.api import DASHBOARD_ORIGIN
+
+    result = _run_smoke(live_server, DASHBOARD_ORIGIN)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PASS  POST /v1/org/api-keys -> 201" in result.stdout
+    assert "PASS  api key has the sk_live_ prefix" in result.stdout
+    assert "PASS  raw key is never listed again" in result.stdout
+
+
 def test_smoke_fails_on_an_empty_predictions_feed(live_server, smoke_account):
     """No fixture today: the redaction check would pass vacuously, so the run fails."""
     result = _run_smoke(live_server, "https://app.example")
@@ -196,7 +230,7 @@ def _smoke_in_process(base_url, monkeypatch, wrap):
 
 
 def test_smoke_revokes_its_key_and_refresh_token_when_the_run_aborts(
-    live_server, smoke_account, seeded_prediction, client, monkeypatch, capsys
+    live_server, smoke_account_max, seeded_prediction, client, monkeypatch, capsys
 ):
     """The network drops on the revoke call, after the key exists. The run fails — and
     the key and the refresh token it created are revoked anyway."""

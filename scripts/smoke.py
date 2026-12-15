@@ -164,22 +164,39 @@ def main(argv: list[str] | None = None) -> int:
                 str(resp.status_code),
             )
 
-        # API key lifecycle: shown once, works, revocable
-        made = call(
-            "POST", "/v1/org/api-keys", 201, headers=bearer(access), json={"scopes": []}
-        ).json()
-        live["key_id"] = made["id"]  # before anything else can raise
-        raw_key = made["api_key"]
-        check("api key has the sk_live_ prefix", raw_key.startswith("sk_live_"))
-        call("GET", "/v1/predictions/today", 200, headers=bearer(raw_key))
-        listing = call("GET", "/v1/org/api-keys", 200, headers=bearer(access))
-        check("raw key is never listed again", raw_key not in listing.text)
-        revoked = call(
-            "POST", f"/v1/org/api-keys/{made['id']}/revoke", 204, headers=bearer(access)
-        )
-        if revoked.status_code == 204:
-            live["key_id"] = None  # nothing left for cleanup() to do
-        call("GET", "/v1/predictions/today", 401, headers=bearer(raw_key))
+        # API key lifecycle: shown once, works, revocable — for a plan that may create
+        # keys; any other plan must be told to upgrade (402) and the lifecycle is skipped.
+        if not (me.get("entitlements") or {}).get("api_keys"):
+            call(
+                "POST",
+                "/v1/org/api-keys",
+                402,
+                headers=bearer(access),
+                json={"scopes": []},
+            )
+        else:
+            made = call(
+                "POST",
+                "/v1/org/api-keys",
+                201,
+                headers=bearer(access),
+                json={"scopes": []},
+            ).json()
+            live["key_id"] = made["id"]  # before anything else can raise
+            raw_key = made["api_key"]
+            check("api key has the sk_live_ prefix", raw_key.startswith("sk_live_"))
+            call("GET", "/v1/predictions/today", 200, headers=bearer(raw_key))
+            listing = call("GET", "/v1/org/api-keys", 200, headers=bearer(access))
+            check("raw key is never listed again", raw_key not in listing.text)
+            revoked = call(
+                "POST",
+                f"/v1/org/api-keys/{made['id']}/revoke",
+                204,
+                headers=bearer(access),
+            )
+            if revoked.status_code == 204:
+                live["key_id"] = None  # nothing left for cleanup() to do
+            call("GET", "/v1/predictions/today", 401, headers=bearer(raw_key))
 
         # refresh rotation + theft detection
         rotated = call(

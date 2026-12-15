@@ -28,6 +28,7 @@ from src.api.deps import (
 )
 from src.api.routers import admin as admin_router
 from src.api.routers import auth as auth_router
+from src.api.routers import billing as billing_router
 from src.api.routers import me as me_router
 from src.api.routers import org as org_router
 from src.api.routers import predictions as predictions_router
@@ -178,6 +179,7 @@ def _prediction_locked(request: Request, exc: PredictionLocked) -> JSONResponse:
 
 app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
 app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
+app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
 app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
 app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
 app.include_router(admin_router.router, prefix="/v1/admin", tags=["Admin"])

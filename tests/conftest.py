@@ -145,6 +145,31 @@ def client():
 
 
 @pytest.fixture()
+def give_plan(client):
+    """``give_plan(access_token, "max")``: a running 30-day subscription for that
+    token's org, written straight to the DB (the way an admin grant would)."""
+    from src.core.security import decode_access_token
+    from src.models import Subscription
+
+    def _give(access_token: str, plan: str, days: int = 30) -> None:
+        org_id = uuid.UUID(decode_access_token(access_token)["org"])
+        now = datetime.now(timezone.utc)
+        with client.test_sessionmaker() as session:
+            session.add(
+                Subscription(
+                    org_id=org_id,
+                    plan=plan,
+                    starts_at=now - timedelta(minutes=1),
+                    ends_at=now + timedelta(days=days),
+                    source="manual",
+                )
+            )
+            session.commit()
+
+    return _give
+
+
+@pytest.fixture()
 def auth_headers(client, monkeypatch):
     """``auth_headers("pro")`` -> Authorization header for a caller in a fresh org.
 

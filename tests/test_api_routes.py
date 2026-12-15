@@ -372,7 +372,7 @@ def test_invite_member_forbidden_for_plain_member(client) -> None:
     assert access_owner  # sanity: owner token was obtained without error
 
 
-def test_create_and_list_and_revoke_api_key(client) -> None:
+def test_create_and_list_and_revoke_api_key(client, give_plan) -> None:
     register = client.post(
         "/v1/auth/register",
         json={
@@ -382,6 +382,7 @@ def test_create_and_list_and_revoke_api_key(client) -> None:
         },
     )
     access = register.json()["access_token"]
+    give_plan(access, "max")  # creating API keys needs the api_keys entitlement
     headers = {"Authorization": f"Bearer {access}"}
 
     create = client.post(
@@ -405,7 +406,7 @@ def test_create_and_list_and_revoke_api_key(client) -> None:
     assert revoked_entry["revoked_at"] is not None
 
 
-def test_api_key_can_authenticate_predictions_request(client) -> None:
+def test_api_key_can_authenticate_predictions_request(client, give_plan) -> None:
     register = client.post(
         "/v1/auth/register",
         json={
@@ -415,6 +416,7 @@ def test_api_key_can_authenticate_predictions_request(client) -> None:
         },
     )
     access = register.json()["access_token"]
+    give_plan(access, "max")
     create = client.post(
         "/v1/org/api-keys",
         json={"scopes": ["predictions:read"]},

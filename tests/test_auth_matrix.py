@@ -91,6 +91,15 @@ MATRIX = [
         "GET", "/v1/admin/debug/client-ip",
         {401: DENIED_ANON, 403: ["free", "pro", "max", "admin", "key"], 200: ["operator"]},
     ),  # fmt: skip
+    # --- /v1/billing: the catalog is public; the subscription is the caller's own org
+    *_rows("GET", "/v1/billing/plans", {200: ALL}),
+    *_rows("GET", "/v1/billing/subscription", _authed(200)),
+    # manual grants: platform operator only; an unknown org is 404 after every gate passed
+    *_rows(
+        "POST", "/v1/admin/billing/grant",
+        {401: DENIED_ANON, 403: ["free", "pro", "max", "admin", "key"], 404: ["operator"]},
+        json={"org_id": str(uuid.UUID(int=7)), "plan": "pro", "days": 7, "reason": "matrix"},
+    ),  # fmt: skip
     # --- /v1/auth
     *_rows(
         "GET", "/v1/auth/me",
@@ -121,7 +130,9 @@ MATRIX = [
     ),  # fmt: skip
     *_rows(
         "POST", "/v1/org/api-keys",
-        {401: DENIED_ANON, 403: MEMBER_ROLE, 201: MANAGERS},
+        # role is checked first (403); then the plan: an admin of a free org is told 402,
+        # the operator's org is on max.
+        {401: DENIED_ANON, 403: MEMBER_ROLE, 402: ["admin"], 201: ["operator"]},
         json={"scopes": []},
     ),  # fmt: skip
     *_rows(
