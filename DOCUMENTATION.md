@@ -480,17 +480,24 @@ returns 503 "model not ready", and everything that serves stored predictions
 origins listed in `DASHBOARD_ORIGINS` (comma-separated, exact `scheme://host[:port]`, at
 most 3, never `*`); a bad list — or none, outside development — stops the API at start.
 
-### Deploying on Render
+### Deploying on Railway
 
-Start command (Render injects `$PORT`):
+The step-by-step checklist (services, variables, backups, verification) is `DEPLOY.md`;
+the image is the root `Dockerfile`, shared by the API and the daily cron service
+(`python scripts/daily_job.py`: `main.py`, then `python -m src.settle_cycle`, then a
+`pg_dump` backup to S3-compatible storage, skipped with a warning when `BACKUP_S3_*` is
+unset). API and cron use Railway's **private** database URL.
+
+API start command (Railway injects `$PORT`):
 
 ```
 uvicorn src.api:app --host 0.0.0.0 --port $PORT --no-proxy-headers
 ```
 
-Run `alembic upgrade head` as the pre-deploy step; the app does not migrate. Set
-`ENVIRONMENT=production` explicitly (it is also the default), `JWT_SECRET`,
-`DASHBOARD_ORIGINS`, `REDIS_URL` and `PLATFORM_ADMIN_ORG_ID`.
+Run `alembic upgrade head` as the pre-deploy step; the app does not migrate (and no
+code path calls `create_all`). Set `ENVIRONMENT=production` explicitly (it is also the
+default), `JWT_SECRET`, `DASHBOARD_ORIGINS`, `REDIS_URL`, `TELEGRAM_BOT_TOKEN` and
+`PLATFORM_ADMIN_ORG_ID`.
 
 **Why `--no-proxy-headers`.** Behind a proxy, `request.client` is the proxy's
 address, so the login/register limiters would share ONE bucket for every user.
@@ -505,12 +512,12 @@ today; anything that ever does (an OAuth `redirect_uri`, an emailed link) must u
 a configured public URL, never `request.url`.
 
 **Verify `TRUSTED_PROXY_HOPS` after the first deploy** (default `1`; not yet
-verified against Render). As the platform operator, send a spoofed header:
+verified against Railway). As the platform operator, send a spoofed header:
 
 ```
 curl -s -H "Authorization: Bearer $OPERATOR_ACCESS_TOKEN" \
      -H "X-Forwarded-For: 1.2.3.4" \
-     https://<service>.onrender.com/v1/admin/debug/client-ip
+     https://<your-api-domain>/v1/admin/debug/client-ip
 ```
 
 Read `client_ip` in the response:
@@ -525,7 +532,7 @@ Read `client_ip` in the response:
   client address.
 
 `x_forwarded_for_hops` is how many entries arrived. Once the value is verified,
-delete `src/api/routers/admin.py` and its mount in `src/api/__init__.py`.
+delete the `GET /debug/client-ip` route from `src/api/routers/admin.py` (the file stays: it also holds `POST /billing/grant`).
 
 ---
 

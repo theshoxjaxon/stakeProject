@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+venv
+**/__pycache__
+*.pyc
+.pytest_cache
+data
+reports
+tests
+edgeai-services
+*.md
+.claude
+.DS_Store
