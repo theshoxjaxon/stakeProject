@@ -1,12 +1,13 @@
 """SQLAlchemy ORM models — single source of truth for schema (Alembic + runtime)."""
 
 import uuid as uuid_pkg
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -395,6 +396,9 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    last_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
     organization: Mapped["Organization"] = relationship("Organization", back_populates="users")
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
@@ -463,6 +467,19 @@ class UserPick(Base):
         UniqueConstraint("user_id", "prediction_id", name="uq_user_picks_user_prediction"),
         CheckConstraint("outcome IN ('H', 'D', 'A')", name="ck_user_picks_outcome"),
     )
+
+
+class Activity(Base):
+    """How often someone did `kind` on `day` (Tashkent time): one row per person, not per
+    click. `who` is the user id, or 'tg:<id>' for a /start from someone with no account."""
+
+    __tablename__ = "activity"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    source: Mapped[str] = mapped_column(String(3), primary_key=True)  # bot | web
+    kind: Mapped[str] = mapped_column(String(10), primary_key=True)
+    who: Mapped[str] = mapped_column(String(64), primary_key=True)
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class ApiKey(Base):

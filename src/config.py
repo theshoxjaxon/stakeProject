@@ -228,6 +228,10 @@ ADMIN_TELEGRAM_ID = _int("ADMIN_TELEGRAM_ID", "0")
 PAYMENT_CARD = os.getenv("PAYMENT_CARD", "").strip()
 PAYMENT_CLICK_URL = os.getenv("PAYMENT_CLICK_URL", "").strip()
 MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip()  # the button under /start
+# The owner's panel inside the Mini App (src/api/routers/panel.py). It exists only for the
+# Telegram account ADMIN_TELEGRAM_ID, which must also type this phone number and password.
+ADMIN_PHONE = "".join(c for c in os.getenv("ADMIN_PHONE", "") if c.isdigit())
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ORDER_RATE_LIMIT = max(1, _int("ORDER_RATE_LIMIT", "5"))  # payment claims per user per day
 REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
 REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))

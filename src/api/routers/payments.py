@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src import config
+from src import activity, config
+from src.api import health
 from src.api.deps import Viewer, get_db, get_redis, rate_limit, require_viewer
 from src.api.serializers import _as_utc
 from src.billing.catalog import format_amount
@@ -49,9 +50,14 @@ _TEXT = {
         "en": "❌ Your {amount} payment was not found. If you did pay, send it again in the app.",
     },
     "start": {
-        "uz": "EdgeAI: futbol oʻyinlari ehtimollari. Ilovani oching:",
-        "ru": "EdgeAI: вероятности футбольных матчей. Откройте приложение:",
-        "en": "EdgeAI: football match probabilities. Open the app:",
+        "uz": "⚽ <b>EdgeAI</b>\n\nHar bir oʻyin uchun uchta ehtimol: mezbon gʻalabasi, durang, mehmon gʻalabasi. Oʻtgan prognozlarning hammasi ochiq.\n\nIlovani oching:",
+        "ru": "⚽ <b>EdgeAI</b>\n\nТри вероятности на каждый матч: победа хозяев, ничья, победа гостей. Все прошлые прогнозы открыты.\n\nОткройте приложение:",
+        "en": "⚽ <b>EdgeAI</b>\n\nThree probabilities for every match: home win, draw, away win. Every past call is open to see.\n\nOpen the app:",
+    },
+    "help": {
+        "uz": "<b>Qanday ishlaydi</b>\n\n1. Ilovani oching va bitta ligani bepul tanlang.\n2. Oʻyinni bosing: ehtimollar va jamoalarning soʻnggi oʻyinlari chiqadi.\n3. Oʻz prognozingizni bering va ochko yigʻing.\n\nPro va Max — “Rejalar” boʻlimida. Toʻlovni qoʻlda tekshiramiz, odatda 10–20 daqiqa.\n\nBu ehtimol, kafolat emas. 18+",
+        "ru": "<b>Как это работает</b>\n\n1. Откройте приложение и выберите одну лигу бесплатно.\n2. Нажмите на матч: там вероятности и форма команд.\n3. Делайте свои прогнозы и набирайте очки.\n\nPro и Max — в разделе тарифов. Платежи проверяем вручную, обычно 10–20 минут.\n\nЭто вероятности, а не гарантии. 18+",
+        "en": "<b>How it works</b>\n\n1. Open the app and choose one league for free.\n2. Tap a match to see its probabilities and team form.\n3. Make your own picks and collect points.\n\nPro and Max are under Plans. Payments are checked by hand, usually within 10–20 minutes.\n\nThese are probabilities, not guarantees. 18+",
     },
 }
 
@@ -59,6 +65,10 @@ _TEXT = {
 def _text(key: str, lang: str | None, **values: str) -> str:
     options = _TEXT[key]
     return options.get((lang or "")[:2], options["en"]).format(**values)
+
+
+def is_owner(telegram_id: Any) -> bool:
+    return bool(config.ADMIN_TELEGRAM_ID) and telegram_id == config.ADMIN_TELEGRAM_ID
 
 
 def _open() -> bool:
@@ -178,6 +188,7 @@ def claim_payment(
         # Nobody would ever see this order, so do not keep it: the customer can retry.
         db.rollback()
         logger.error("payment claim not delivered to the admin: %s", exc)
+        health.bump(redis_client, "bot_error")
         raise HTTPException(status_code=502, detail={"error": "admin_unreachable"})
     out = _order_out(order, price)
     db.commit()
@@ -192,12 +203,13 @@ def _identity(db: Session, user_id: uuid.UUID | None) -> Identity | None:
     ).scalar_one_or_none()
 
 
-def _tell(method: str, **params: Any) -> None:
+def _tell(redis_client: redis_lib.Redis, method: str, **params: Any) -> None:
     """A message that may fail without undoing what was already saved."""
     try:
         telegram_bot.call(method, **params)
     except telegram_bot.TelegramSendError as exc:
         logger.warning("telegram: %s", exc)
+        health.bump(redis_client, "bot_error")
 
 
 @router.post("/telegram/webhook", include_in_schema=False)
@@ -215,34 +227,49 @@ def webhook(
     if query := update.get("callback_query"):
         _on_button(query, db, redis_client)
     elif message := update.get("message"):
-        _on_message(message)
+        _on_message(message, db, redis_client)
     return {"ok": True}
 
 
-def _on_message(message: dict) -> None:
+def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> None:
     chat, sender = message.get("chat", {}), message.get("from", {})
     if chat.get("type") != "private":
         return
     command = (message.get("text") or "").split(maxsplit=1)[:1]
     if command == ["/id"]:  # how the owner finds the value for ADMIN_TELEGRAM_ID
-        _tell("sendMessage", chat_id=chat["id"], text=str(sender.get("id")))
-    elif command == ["/start"] and config.MINI_APP_URL:
-        button = {"text": "EdgeAI", "web_app": {"url": config.MINI_APP_URL}}
         _tell(
-            "sendMessage", chat_id=chat["id"],
-            text=_text("start", sender.get("language_code")),
+            redis_client, "sendMessage", chat_id=chat["id"], text=str(sender.get("id"))
+        )
+    elif not config.MINI_APP_URL:
+        return
+    elif command == ["/admin"] and is_owner(sender.get("id")):
+        url = f"{config.MINI_APP_URL.rstrip('/')}/?panel=1"
+        button = {"text": "Admin", "web_app": {"url": url}}
+        _tell(
+            redis_client, "sendMessage", chat_id=chat["id"], text="Admin panel",
+            reply_markup={"inline_keyboard": [[button]]},
+        )  # fmt: skip
+    else:  # anything else, /admin from a stranger included, gets the ordinary welcome
+        if command == ["/start"]:
+            activity.record(db, "bot", "start", f"tg:{sender.get('id')}")
+        button = {"text": "⚽ EdgeAI", "web_app": {"url": config.MINI_APP_URL}}
+        _tell(
+            redis_client, "sendMessage", chat_id=chat["id"], parse_mode="HTML",
+            text=_text("help" if command == ["/help"] else "start", sender.get("language_code")),
             reply_markup={"inline_keyboard": [[button]]},
         )  # fmt: skip
 
 
 def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
     def answer(text: str) -> None:
-        _tell("answerCallbackQuery", callback_query_id=query["id"], text=text)
+        _tell(
+            redis_client,
+            "answerCallbackQuery",
+            callback_query_id=query["id"],
+            text=text,
+        )
 
-    if (
-        not config.ADMIN_TELEGRAM_ID
-        or query.get("from", {}).get("id") != config.ADMIN_TELEGRAM_ID
-    ):
+    if not is_owner(query.get("from", {}).get("id")):
         return answer("Not allowed")
     action, _, raw_id = (query.get("data") or "").partition(":")
     try:
@@ -287,9 +314,9 @@ def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
     answer(verdict)
     if message := query.get("message"):  # drop the buttons, keep the record
         _tell(
-            "editMessageText", chat_id=message["chat"]["id"],
+            redis_client, "editMessageText", chat_id=message["chat"]["id"],
             message_id=message["message_id"],
             text=f"{message.get('text', amount)}\n\n{verdict}",
         )  # fmt: skip
     if who:
-        _tell("sendMessage", chat_id=int(who.provider_subject), text=note)
+        _tell(redis_client, "sendMessage", chat_id=int(who.provider_subject), text=note)

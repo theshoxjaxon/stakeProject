@@ -17,6 +17,9 @@ Payments: set `ADMIN_TELEGRAM_ID` (send `/id` to the bot), `PAYMENT_CARD`, `PAYM
 `api`. The bot's webhook is set once, and again after a new bot token or API address:
 `railway run --service api venv/bin/python scripts/telegram_webhook.py <api url>`.
 
+Owner panel: send `/admin` to the bot from the `ADMIN_TELEGRAM_ID` account. It asks for `ADMIN_PHONE` and
+`ADMIN_PASSWORD` (variables on `api`); every other account gets the ordinary welcome, and a 404 from `/v1/panel`.
+
 What was run locally before that: the Docker image builds; the API starts in it and answers
 `/healthz` and `/readyz`, hides `/docs`, refuses to boot without `DASHBOARD_ORIGINS`, and sends the
 CORS header; `alembic upgrade head`, the `init_db` head check and `scripts/backup_db.py` (real
@@ -176,7 +179,7 @@ outside Railway):
 ```bash
 export DATABASE_URL='<DATABASE_PUBLIC_URL>'
 venv/bin/python -m alembic upgrade head                          # if the api has not deployed yet
-venv/bin/python -m alembic current                               # expect h8d4f0a2e6c5 (head)
+venv/bin/python -m alembic current                               # expect i9e5a1b3f7d6 (head)
 venv/bin/python -m src.football_data load --dry-run              # rolls back; expect "skipped (unmapped) 0"
 venv/bin/python -m src.football_data load                        # E0, SP1, D1, seasons 2324-2627
 unset DATABASE_URL

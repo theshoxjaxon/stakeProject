@@ -25,12 +25,14 @@ from src.api.deps import (
     require_plan,
     require_platform_admin,
 )
+from src.api import health
 from src.api.routers import admin as admin_router
 from src.api.routers import auth as auth_router
 from src.api.routers import billing as billing_router
 from src.api.routers import matches as matches_router
 from src.api.routers import me as me_router
 from src.api.routers import org as org_router
+from src.api.routers import panel as panel_router
 from src.api.routers import payments as payments_router
 from src.api.routers import picks as picks_router
 from src.api.routers import predictions as predictions_router
@@ -151,6 +153,7 @@ app = FastAPI(
     **_docs,
 )
 
+app.add_middleware(health.Counter, app_=app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=DASHBOARD_ORIGINS,
@@ -178,6 +181,7 @@ def _prediction_locked(request: Request, exc: PredictionLocked) -> JSONResponse:
 app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
 app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
+app.include_router(panel_router.router, prefix="/v1", tags=["Owner panel"])
 app.include_router(payments_router.router, prefix="/v1", tags=["Payments"])
 app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
 app.include_router(matches_router.router, prefix="/v1/matches", tags=["Web feed"])

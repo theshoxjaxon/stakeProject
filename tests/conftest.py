@@ -25,6 +25,8 @@ os.environ.update(
         "PAYMENT_CARD": "",
         "PAYMENT_CLICK_URL": "",
         "MINI_APP_URL": "",
+        "ADMIN_PHONE": "",
+        "ADMIN_PASSWORD": "",
         "LOGIN_RATE_LIMIT": "5",
         "LOGIN_IP_RATE_LIMIT": "20",
         "LOGIN_RATE_WINDOW_SECONDS": "60",
@@ -88,6 +90,7 @@ def client():
     from src.api.deps import get_db, get_redis
     from src.models import (
         ApiKey,
+        Activity,
         Base,
         Identity,
         Match,
@@ -120,6 +123,7 @@ def client():
         Payment.__table__,
         Subscription.__table__,
         UserPick.__table__,
+        Activity.__table__,
     ]
     # StaticPool: every session shares the ONE connection, or each new
     # connection gets its own separate, empty :memory: database.

@@ -70,6 +70,7 @@ def _user(status):
     return {401: DENIED_ANON, 403: ["key"], status: rest}
 
 
+_PANEL_USER = f"/v1/panel/users/{uuid.UUID(int=1)}"
 _REVOKE = "/v1/org/api-keys/{key_id}/revoke"
 
 MATRIX = [
@@ -114,6 +115,19 @@ MATRIX = [
         json={"price_id": 1, "method": "card", "payer": "Ali"},
     ),  # fmt: skip
     *_rows("POST", "/v1/telegram/webhook", {403: ALL}, json={}),
+    # the owner's panel does not exist for anyone else, on any plan or role
+    *_rows("POST", "/v1/me/events", _user(204), json={"kind": "open", "source": "web"}),
+    *_rows("GET", "/v1/panel", _user(404)),
+    *_rows("POST", "/v1/panel/login", _user(404), json={"phone": "1", "password": "1"}),
+    *_rows("GET", "/v1/panel/overview", _user(404)),
+    *_rows("GET", "/v1/panel/users", _user(404)),
+    *_rows("GET", "/v1/panel/users/{user_id}", _user(404), path=_PANEL_USER),
+    *_rows(
+        "POST", "/v1/panel/users/{user_id}/grant", _user(404),
+        json={"plan": "pro", "days": 30}, path=f"{_PANEL_USER}/grant",
+    ),  # fmt: skip
+    *_rows("GET", "/v1/panel/health", _user(404)),
+    *_rows("POST", "/v1/panel/refit", _user(404)),
     # manual grants: platform operator only; an unknown org is 404 after every gate passed
     *_rows(
         "POST", "/v1/admin/billing/grant",

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, true
 from sqlalchemy.orm import Session, selectinload
 
 from src.api.deps import Viewer, get_db, get_viewer
@@ -140,12 +140,19 @@ def _periods(now: datetime) -> list[dict]:
 def stats(db: Session = Depends(get_db)) -> dict:
     """How often the model's most likely outcome was right: overall, by league and by how
     sure it was. Aggregates over settled matches only, so nothing locked is revealed."""
+    return accuracy(db)
+
+
+def accuracy(db: Session, since: datetime | None = None) -> dict:
     # ponytail: scans every settled row (~1,000 a season); cache it if that ever shows up.
     rows = db.execute(
         select(
             Prediction.league, Prediction.home_prob, Prediction.draw_prob,
             Prediction.away_prob, Prediction.actual_outcome, Prediction.kickoff,
-        ).where(Prediction.result_settled.is_(True))
+        ).where(
+            Prediction.result_settled.is_(True),
+            Prediction.kickoff >= since if since else true(),
+        )
     ).all()  # fmt: skip
     total = {"settled": 0, "correct": 0}
     now = _utcnow()
