@@ -82,6 +82,36 @@ def test_stats_count_right_and_wrong_picks(client, seed):
     assert body["by_confidence"][0] == {"level": "high", "settled": 1, "correct": 1}
 
 
+def test_stats_periods_bucket_by_kickoff(client, seed):
+    seed(hours=-30, result="H")
+    seed(hours=-24 * 20, result="A")
+    week, month, season = client.get("/v1/matches/stats").json()["periods"]
+    assert (week["key"], week["settled"], week["correct"]) == ("7d", 1, 1)
+    assert [b["settled"] for b in week["bars"]] == [0, 0, 0, 0, 0, 1, 0]
+    assert (month["settled"], month["correct"], len(month["bars"])) == (2, 1, 8)
+    assert season["key"] == "season"
+
+
+def test_a_day_holds_finished_and_coming_matches(client, seed):
+    now = datetime.now(timezone.utc)
+    old, soon = seed(hours=-6, result="H"), seed(hours=6)
+    seed(hours=20)
+    start = {"start": (now - timedelta(hours=12)).isoformat()}
+    items = client.get("/v1/matches/day", params=start).json()["items"]
+    assert [i["id"] for i in items] == [old, soon]
+    for bad in ("2026-01-01T00:00:00", "9999-12-31T12:00:00Z", "x"):
+        r = client.get("/v1/matches/day", params={"start": bad})
+        assert r.status_code == 422
+
+
+def test_a_match_carries_recent_form_from_each_side(client, seed):
+    for hours in (-24 * 9, -24 * 8):  # Arsenal beat Chelsea 1-0 twice
+        seed(hours=hours, result="H")
+    body = client.get(f"/v1/matches/{seed()}").json()
+    assert body["form"] == {"home_team": ["W", "W"], "away_team": ["L", "L"]}
+    assert body["updated_at"]
+
+
 def test_pick_change_withdraw_and_score(client, seed, auth_headers):
     h, pid = auth_headers("free"), seed()
     url = f"/v1/me/picks/{pid}"

@@ -136,6 +136,10 @@ MATRIX = [
     # --- the web feed: readable signed out, but a credential that is sent must be valid;
     # API keys are refused (they use the metered /v1/predictions routes)
     *_rows("GET", "/v1/matches", _feed(200)),
+    *_rows(
+        "GET", "/v1/matches/day", _feed(200),
+        path="/v1/matches/day?start=2026-01-01T00:00:00Z",
+    ),
     *_rows("GET", "/v1/matches/history", _feed(200)),
     *_rows("GET", "/v1/matches/leagues", _feed(200)),
     *_rows("GET", "/v1/matches/stats", _feed(200)),
