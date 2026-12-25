@@ -13,6 +13,10 @@ from that folder with `railway up -p <project id> -e production -s web` (or `-s 
 at build time, so redeploy after changing one. `DASHBOARD_ORIGINS` holds both addresses and `http://localhost:5183`
 (three is the maximum).
 
+Payments: set `ADMIN_TELEGRAM_ID` (send `/id` to the bot), `PAYMENT_CARD`, `PAYMENT_CLICK_URL` and `MINI_APP_URL` on
+`api`. The bot's webhook is set once, and again after a new bot token or API address:
+`railway run --service api venv/bin/python scripts/telegram_webhook.py <api url>`.
+
 What was run locally before that: the Docker image builds; the API starts in it and answers
 `/healthz` and `/readyz`, hides `/docs`, refuses to boot without `DASHBOARD_ORIGINS`, and sends the
 CORS header; `alembic upgrade head`, the `init_db` head check and `scripts/backup_db.py` (real

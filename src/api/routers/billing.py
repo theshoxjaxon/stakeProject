@@ -3,8 +3,8 @@
 GET /plans         the public catalog: what each plan includes and what it costs
 GET /subscription  the caller's own org: current plan, when it ends, and its history
 
-No checkout and no webhooks yet: orders/payments exist in the schema, nothing creates
-them over HTTP. Plans are granted by an admin for now (POST /v1/admin/billing/grant).
+Buying a plan is in payments.py; an admin can also grant one by hand
+(POST /v1/admin/billing/grant).
 """
 
 from __future__ import annotations

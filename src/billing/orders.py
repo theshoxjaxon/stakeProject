@@ -1,4 +1,4 @@
-"""Order creation. No checkout or provider call lives here yet (webhooks come later)."""
+"""Order creation. The checkout is in src/api/routers/payments.py."""
 
 from __future__ import annotations
 

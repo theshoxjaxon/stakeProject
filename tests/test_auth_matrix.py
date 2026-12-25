@@ -106,6 +106,14 @@ MATRIX = [
     # --- /v1/billing: the catalog is public; the subscription is the caller's own org
     *_rows("GET", "/v1/billing/plans", {200: ALL}),
     *_rows("GET", "/v1/billing/subscription", _authed(200)),
+    # transfers: signed-in users; closed (503) until configured. The webhook takes only
+    # Telegram's own secret header, so every credential of ours is refused.
+    *_rows("GET", "/v1/billing/checkout", _user(200)),
+    *_rows(
+        "POST", "/v1/billing/orders", _user(503),
+        json={"price_id": 1, "method": "card", "payer": "Ali"},
+    ),  # fmt: skip
+    *_rows("POST", "/v1/telegram/webhook", {403: ALL}, json={}),
     # manual grants: platform operator only; an unknown org is 404 after every gate passed
     *_rows(
         "POST", "/v1/admin/billing/grant",

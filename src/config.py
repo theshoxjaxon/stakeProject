@@ -221,6 +221,14 @@ LOGIN_RATE_WINDOW_SECONDS = max(1, _int("LOGIN_RATE_WINDOW_SECONDS", "60"))
 # client sends; unset, the endpoint answers 503 instead of guessing. It shares the login
 # rate limit, counted per verified Telegram id (and per IP through login_ip_ceiling).
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+# Payments by transfer, approved by hand (src/api/routers/payments.py). The customer pays
+# to PAYMENT_CARD or PAYMENT_CLICK_URL; the bot asks the person whose Telegram id is
+# ADMIN_TELEGRAM_ID to approve. Checkout stays closed until the id and one of the two are set.
+ADMIN_TELEGRAM_ID = _int("ADMIN_TELEGRAM_ID", "0")
+PAYMENT_CARD = os.getenv("PAYMENT_CARD", "").strip()
+PAYMENT_CLICK_URL = os.getenv("PAYMENT_CLICK_URL", "").strip()
+MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip()  # the button under /start
+ORDER_RATE_LIMIT = max(1, _int("ORDER_RATE_LIMIT", "5"))  # payment claims per user per day
 REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
 REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))
 # The web feed (/v1/matches, /v1/leaderboard, picks): per user, or per IP when signed out.
