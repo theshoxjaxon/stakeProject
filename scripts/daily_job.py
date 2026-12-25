@@ -1,5 +1,6 @@
 """The Railway cron service's entry point: the whole daily job, one step after another.
 
+    src.football_data load     completed matches from football-data.co.uk (idempotent; no credits)
     main.py                    odds sync, Elo rebuild, predictions (it settles too)
     python -m src.settle_cycle fetch scores, settle (its own step so a failed score fetch is visible)
     scripts/backup_db.py       pg_dump -> S3-compatible storage (skipped with a warning if unset)
@@ -19,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STEPS: list[tuple[str, list[str]]] = [
+    ("history", [sys.executable, "-m", "src.football_data", "load", "--refresh"]),
     ("pipeline", [sys.executable, "main.py"]),
     ("settle", [sys.executable, "-m", "src.settle_cycle"]),
     ("backup", [sys.executable, "scripts/backup_db.py"]),

@@ -1,7 +1,19 @@
 # Deployment checklist: Railway
 
-Prepared from the code on branch `feat/auth-hardening-and-consolidation`. Nothing here has been run
-on Railway. What *was* run locally: the Docker image builds; the API starts in it and answers
+**Live since 2026-12-25:** Railway project `edgeai`, API at
+`https://api-production-f19d49f5.up.railway.app`, services `api`, `cron`, `Postgres` (18, so `PG_MAJOR=18`), `Redis`.
+Deployed from this folder with `railway up --service api` / `railway up --service cron` (no GitHub link).
+Postgres has no public address, so section 4 is not done from a laptop: the cron job's first step
+(`python -m src.football_data load --refresh`) loads and refreshes the history every day.
+Still open: `TELEGRAM_BOT_TOKEN`, `PLATFORM_ADMIN_ORG_ID`, the backup bucket and key rotation (section 0, item 6).
+
+The UI (the separate `UI` repo, one Dockerfile, `APP=web` or `APP=bot`) runs as two more services: `web` at
+`https://web-production-5ea3dcd6.up.railway.app` and `bot` at `https://bot-production-0caa7f4a.up.railway.app`. Deploy
+from that folder with `railway up -p <project id> -e production -s web` (or `-s bot`). `VITE_*` variables are baked in
+at build time, so redeploy after changing one. `DASHBOARD_ORIGINS` holds both addresses and `http://localhost:5183`
+(three is the maximum).
+
+What was run locally before that: the Docker image builds; the API starts in it and answers
 `/healthz` and `/readyz`, hides `/docs`, refuses to boot without `DASHBOARD_ORIGINS`, and sends the
 CORS header; `alembic upgrade head`, the `init_db` head check and `scripts/backup_db.py` (real
 `pg_dump` 16, upload to a dead endpoint on purpose) run in it against a scratch Postgres.
@@ -72,6 +84,7 @@ R = required, O = optional (default is safe). Secrets are set in Railway, never 
 | `MODEL_TEMPERATURE` | O | `1.147` | Fitted (default) |
 | `BETTING_FIELDS_ENABLED` | O | `false` | Launch setting: no fair odds / edge / pick / kelly for any plan (default) |
 | `FEATURES_ENABLED` | O | `false` | Only matters for `MODEL_PATH=dc` (default) |
+| `CLIENT_IP_HEADER` | R | `X-Real-IP` | Required on Railway: without it the login and sign-up limits do not work |
 | `TRUSTED_PROXY_HOPS` | O | `1` | **Verify in section 6** before trusting the rate limiters |
 | `MIN_TEAM_MATCHES` | O | `10` | |
 | `LOGIN_RATE_LIMIT`, `LOGIN_IP_RATE_LIMIT`, `REGISTER_RATE_LIMIT`, `REFIT_RATE_LIMIT` (+ `_WINDOW_SECONDS`) | O | 5 / 20 / 3 / 1 | `.env.example`; Telegram login shares the login limit (per verified Telegram id) |
@@ -125,7 +138,7 @@ detected). No build command, no root directory.
 - The schema is only ever changed by `alembic upgrade head` (the pre-deploy step). Nothing calls `create_all`:
   `init_db()` in `main.py` / `settle_cycle` only checks the database is at the alembic head and stops with
   `SchemaNotAtHead` otherwise, so deploy the `api` (which migrates) before the first cron run.
-- The cron job runs `main.py`, then `python -m src.settle_cycle`, then the backup. A failing step does not stop the
+- The cron job runs the football-data history refresh, `main.py`, then `python -m src.settle_cycle`, then the backup. A failing step does not stop the
   next one; the run exits 1 if any failed, so Railway shows it failed. Railway skips a scheduled run if the
   previous one is still going.
 - `requirements.txt` also installs `xgboost`, `soccerdata`, `scikit-learn` and test tools, which the API does not
@@ -159,7 +172,7 @@ outside Railway):
 ```bash
 export DATABASE_URL='<DATABASE_PUBLIC_URL>'
 venv/bin/python -m alembic upgrade head                          # if the api has not deployed yet
-venv/bin/python -m alembic current                               # expect g7c3e9d1f5b4 (head)
+venv/bin/python -m alembic current                               # expect h8d4f0a2e6c5 (head)
 venv/bin/python -m src.football_data load --dry-run              # rolls back; expect "skipped (unmapped) 0"
 venv/bin/python -m src.football_data load                        # E0, SP1, D1, seasons 2324-2627
 unset DATABASE_URL

@@ -96,6 +96,7 @@ def client():
         Team,
         TeamRating,
         User,
+        UserPick,
     )
     from src.poisson_model import GoalEngine
 
@@ -113,6 +114,7 @@ def client():
         Order.__table__,
         Payment.__table__,
         Subscription.__table__,
+        UserPick.__table__,
     ]
     # StaticPool: every session shares the ONE connection, or each new
     # connection gets its own separate, empty :memory: database.

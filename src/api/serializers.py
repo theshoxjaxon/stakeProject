@@ -54,8 +54,11 @@ MODEL_VERSION = "dixon-coles-v1" if config.MODEL_PATH == "dc" else "elo-poisson-
 INVALID_PROBABILITIES = "invalid_probabilities"
 
 
-def _as_utc(dt: datetime) -> datetime:
-    """Normalize to aware UTC (naive DateTime columns are stored as UTC)."""
+def _as_utc(dt: datetime | None) -> datetime | None:
+    """Normalize to aware UTC (naive DateTime columns are stored as UTC). Every time we
+    serve goes through here: without an offset in the JSON, browsers read it as local."""
+    if dt is None:
+        return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
@@ -186,7 +189,7 @@ def serialize_prediction(
             "home_team": prediction.match.home_team,
             "away_team": prediction.match.away_team,
         },
-        "kickoff": prediction.kickoff,
+        "kickoff": _as_utc(prediction.kickoff),
         "league": prediction.league,
         "locked": False,
         "required_plan": None,
@@ -223,7 +226,7 @@ def _locked_row(prediction: Any) -> dict:
             "home_team": prediction.match.home_team,
             "away_team": prediction.match.away_team,
         },
-        "kickoff": prediction.kickoff,
+        "kickoff": _as_utc(prediction.kickoff),
         "league": prediction.league,
         "locked": True,
         "required_plan": locked_required_plan(),
@@ -244,7 +247,7 @@ def serialize_upcoming_match(
     locked = not league_unlocked(entitlements, user_context, match.sport_key)
     return {
         "id": match.id,
-        "date": match.date,
+        "date": _as_utc(match.date),
         "home_team": match.home_team,
         "away_team": match.away_team,
         "status": match.status,
@@ -313,7 +316,7 @@ def _add_max_fields(out: dict, prediction: Any, betting_fields: bool) -> dict:
     out["settlement"] = {
         "result_settled": prediction.result_settled,
         "actual_outcome": normalize_outcome(prediction.actual_outcome),
-        "settled_at": prediction.settled_at,
+        "settled_at": _as_utc(prediction.settled_at),
     }
     # was_win / profit describe a staked bet, so they go with the betting fields.
     if config.BETTING_FIELDS_ENABLED and betting_fields:

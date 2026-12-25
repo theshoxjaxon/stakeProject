@@ -36,11 +36,12 @@ NOW = datetime(2026, 12, 15, 6, 17, 3, tzinfo=timezone.utc)
 # --- daily_job -------------------------------------------------------------------------
 
 
-def test_the_daily_job_runs_the_pipeline_then_settle_then_backup():
+def test_the_daily_job_runs_history_pipeline_settle_backup_in_order():
     names = [name for name, _ in daily_job.STEPS]
     commands = [cmd[1:] for _, cmd in daily_job.STEPS]
-    assert names == ["pipeline", "settle", "backup"]
+    assert names == ["history", "pipeline", "settle", "backup"]
     assert commands == [
+        ["-m", "src.football_data", "load", "--refresh"],
         ["main.py"],
         ["-m", "src.settle_cycle"],
         ["scripts/backup_db.py"],

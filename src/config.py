@@ -207,6 +207,11 @@ MIN_TEAM_MATCHES = _int("MIN_TEAM_MATCHES", "10")
 # DEPLOY with GET /v1/admin/debug/client-ip (see DOCUMENTATION.md).
 TRUSTED_PROXY_HOPS = max(0, _int("TRUSTED_PROXY_HOPS", "1"))
 
+# A header the platform's edge OVERWRITES with the caller's address (Railway:
+# X-Real-IP). When set it replaces X-Forwarded-For. Leave empty anywhere the edge
+# does not overwrite it: a client could then choose its own address.
+CLIENT_IP_HEADER = os.getenv("CLIENT_IP_HEADER", "").strip()
+
 # Fixed-window request limits (Redis). Each is "N calls per WINDOW seconds".
 # login: N per (client IP + email); the IP ceiling covers one IP trying many emails.
 LOGIN_RATE_LIMIT = max(1, _int("LOGIN_RATE_LIMIT", "5"))
@@ -218,6 +223,9 @@ LOGIN_RATE_WINDOW_SECONDS = max(1, _int("LOGIN_RATE_WINDOW_SECONDS", "60"))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
 REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))
+# The web feed (/v1/matches, /v1/leaderboard, picks): per user, or per IP when signed out.
+WEB_RATE_LIMIT = max(1, _int("WEB_RATE_LIMIT", "120"))
+WEB_RATE_WINDOW_SECONDS = max(1, _int("WEB_RATE_WINDOW_SECONDS", "60"))
 # refit: ONE global counter — it protects a shared, CPU-heavy resource.
 REFIT_RATE_LIMIT = max(1, _int("REFIT_RATE_LIMIT", "1"))
 REFIT_RATE_WINDOW_SECONDS = max(1, _int("REFIT_RATE_WINDOW_SECONDS", "600"))

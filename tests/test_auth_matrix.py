@@ -58,6 +58,18 @@ def _authed(status):
     return {401: DENIED_ANON, status: [c for c in ALL if c not in DENIED_ANON]}
 
 
+def _feed(status):
+    """Signed-out visitors allowed; bad credentials 401; API keys 403."""
+    rest = [c for c in ALL if c not in (*BAD_CREDENTIAL, "key")]
+    return {401: BAD_CREDENTIAL, 403: ["key"], status: rest}
+
+
+def _user(status):
+    """Signed-in users only: 401 without a valid credential, 403 for API keys."""
+    rest = [c for c in ALL if c not in (*DENIED_ANON, "key")]
+    return {401: DENIED_ANON, 403: ["key"], status: rest}
+
+
 _REVOKE = "/v1/org/api-keys/{key_id}/revoke"
 
 MATRIX = [
@@ -121,6 +133,21 @@ MATRIX = [
     # --- /v1/predictions: any authenticated plan; tiering is by FIELD
     *_rows("GET", "/v1/predictions/today", _authed(200)),
     *_rows("GET", "/v1/predictions/{prediction_id}", _authed(404), path="/v1/predictions/999999"),
+    # --- the web feed: readable signed out, but a credential that is sent must be valid;
+    # API keys are refused (they use the metered /v1/predictions routes)
+    *_rows("GET", "/v1/matches", _feed(200)),
+    *_rows("GET", "/v1/matches/history", _feed(200)),
+    *_rows("GET", "/v1/matches/leagues", _feed(200)),
+    *_rows("GET", "/v1/matches/stats", _feed(200)),
+    *_rows("GET", "/v1/matches/{prediction_id}", _feed(404), path="/v1/matches/999999"),
+    *_rows("GET", "/v1/leaderboard", _feed(200)),
+    # picks: signed-in users only
+    *_rows("GET", "/v1/me/picks", _user(200)),
+    *_rows(
+        "PUT", "/v1/me/picks/{prediction_id}", _user(404),
+        json={"outcome": "H"}, path="/v1/me/picks/999999",
+    ),  # fmt: skip
+    *_rows("DELETE", "/v1/me/picks/{prediction_id}", _user(204), path="/v1/me/picks/999999"),
     # --- /v1/org: reads for any member, writes owner/admin only
     *_rows("GET", "/v1/org/members", _authed(200)),
     *_rows("GET", "/v1/org/api-keys", _authed(200)),
@@ -611,6 +638,22 @@ def test_client_ip_is_bounded_because_it_becomes_part_of_a_redis_key(monkeypatch
 
     monkeypatch.setattr("src.config.TRUSTED_PROXY_HOPS", 1)
     assert len(client_ip(_request("x" * 500))) == 64
+
+
+def test_a_configured_client_ip_header_replaces_forwarded_for(client, monkeypatch):
+    """Railway: X-Real-IP is set by the edge; X-Forwarded-For must not matter."""
+    monkeypatch.setattr("src.config.CLIENT_IP_HEADER", "X-Real-IP")
+
+    def login(real_ip, forwarded_for):
+        return client.post(
+            "/v1/auth/login",
+            json={"email": EMAIL, "password": "wrong-password"},
+            headers={"X-Real-IP": real_ip, "X-Forwarded-For": forwarded_for},
+        ).status_code
+
+    codes = [login("203.0.113.7", f"198.51.100.{i}") for i in range(6)]
+    assert codes == [401] * 5 + [429]
+    assert login("203.0.113.8", "198.51.100.0") == 401
 
 
 def _login_via(client, forwarded_for):

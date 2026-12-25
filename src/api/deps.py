@@ -403,8 +403,12 @@ def client_ip(request: Request) -> str:
 
     With 0 hops (no proxy), or fewer entries than hops (the request did not
     arrive through the proxy chain we expect), fall back to the socket peer.
+
+    `CLIENT_IP_HEADER`, when set, is read instead: one address the edge overwrites.
     """
     peer = request.client.host if request.client else "unknown"
+    if config.CLIENT_IP_HEADER:
+        return request.headers.get(config.CLIENT_IP_HEADER, "").strip()[:64] or peer
     hops = config.TRUSTED_PROXY_HOPS
     chain = forwarded_chain(request)
     if hops == 0 or len(chain) < hops:
@@ -470,3 +474,58 @@ def refit_limit(redis_client: redis_lib.Redis = Depends(get_redis)) -> None:
         redis_client, "refit", "global",
         config.REFIT_RATE_LIMIT, config.REFIT_RATE_WINDOW_SECONDS,
     )  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# The web feed: readable signed out. No credential = a visitor with free entitlements
+# and no league, so every row is served locked (match info + public track record).
+# A credential that IS sent must be valid: a bad one is 401, never a silent downgrade.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Viewer:
+    user_id: uuid.UUID | None  # None when signed out
+    access: Access
+
+
+def get_viewer(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: Session = Depends(get_db),
+    redis_client: redis_lib.Redis = Depends(get_redis),
+) -> Viewer:
+    if credentials is None:
+        _web_limit(redis_client, f"ip:{client_ip(request)}")
+        return Viewer(None, Access("free", entitlements_for("free"), UserContext()))
+    principal = current_principal(credentials, db)
+    if principal.user_id is None:  # API keys use the metered /v1/predictions routes
+        raise HTTPException(
+            status_code=403, detail={"error": "not_available_for_api_keys"}
+        )
+    _web_limit(redis_client, f"user:{principal.user_id}")
+    return Viewer(uuid.UUID(principal.user_id), get_access(principal, db, redis_client))
+
+
+def require_viewer(viewer: Viewer = Depends(get_viewer)) -> Viewer:
+    """A signed-in dashboard user."""
+    if viewer.user_id is None:
+        raise HTTPException(status_code=401, detail={"error": "not_authenticated"})
+    return viewer
+
+
+def _web_limit(redis_client: redis_lib.Redis, identity: str) -> None:
+    """Fails OPEN, like the daily quota: a Redis outage must not take the site down."""
+    try:
+        count, ttl = _fixed_window_hit(
+            redis_client, f"rlim:web:{identity}", config.WEB_RATE_WINDOW_SECONDS
+        )
+    except redis_lib.RedisError as exc:
+        logger.error("web limiter unavailable (%s); allowing", type(exc).__name__)
+        return
+    if count > config.WEB_RATE_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": "too_many_requests"},
+            headers={"Retry-After": str(max(ttl, 1))},
+        )

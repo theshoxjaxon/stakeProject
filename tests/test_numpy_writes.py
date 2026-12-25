@@ -120,7 +120,7 @@ def test_upsert_prediction_writes_plain_floats(engine) -> None:
 
     with guarded(engine) as session:
         match = Match(
-            id="m", date=datetime(2026, 12, 20), home_team="A", away_team="B",
+            id="m", date=datetime.now() + timedelta(days=3), home_team="A", away_team="B",
             status="scheduled", sport_key="soccer_epl",
         )  # fmt: skip
         session.add(match)

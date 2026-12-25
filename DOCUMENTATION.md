@@ -511,8 +511,11 @@ anyone could rotate it to dodge the limits. Instead `client_ip()` reads
 today; anything that ever does (an OAuth `redirect_uri`, an emailed link) must use
 a configured public URL, never `request.url`.
 
-**Verify `TRUSTED_PROXY_HOPS` after the first deploy** (default `1`; not yet
-verified against Railway). As the platform operator, send a spoofed header:
+**On Railway set `CLIENT_IP_HEADER=X-Real-IP`.** Its internal proxy address changes per
+request and `X-Forwarded-For` did not give a stable caller (checked 2026-12-25: failed
+logins were never limited). The header is read instead of `X-Forwarded-For`.
+
+**Elsewhere, verify `TRUSTED_PROXY_HOPS` after the first deploy** (default `1`). As the platform operator, send a spoofed header:
 
 ```
 curl -s -H "Authorization: Bearer $OPERATOR_ACCESS_TOKEN" \

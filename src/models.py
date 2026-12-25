@@ -437,6 +437,34 @@ class Identity(Base):
     )
 
 
+class UserPick(Base):
+    """A signed-in user's own 1X2 call on a prediction, made before kickoff."""
+
+    __tablename__ = "user_picks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    prediction_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("predictions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    outcome: Mapped[str] = mapped_column(String(1), nullable=False)  # 'H' / 'D' / 'A'
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "prediction_id", name="uq_user_picks_user_prediction"),
+        CheckConstraint("outcome IN ('H', 'D', 'A')", name="ck_user_picks_outcome"),
+    )
+
+
 class ApiKey(Base):
     """Org-scoped API key. Only the SHA-256 hash is ever stored — never the raw key."""
 

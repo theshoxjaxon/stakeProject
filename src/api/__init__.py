@@ -28,8 +28,10 @@ from src.api.deps import (
 from src.api.routers import admin as admin_router
 from src.api.routers import auth as auth_router
 from src.api.routers import billing as billing_router
+from src.api.routers import matches as matches_router
 from src.api.routers import me as me_router
 from src.api.routers import org as org_router
+from src.api.routers import picks as picks_router
 from src.api.routers import predictions as predictions_router
 from src.api.serializers import (
     MODEL_VERSION,
@@ -176,6 +178,8 @@ app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
 app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
 app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
+app.include_router(matches_router.router, prefix="/v1/matches", tags=["Web feed"])
+app.include_router(picks_router.router, prefix="/v1", tags=["Picks"])
 app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
 app.include_router(admin_router.router, prefix="/v1/admin", tags=["Admin"])
 
