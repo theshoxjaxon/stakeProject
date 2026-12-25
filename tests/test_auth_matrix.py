@@ -150,6 +150,11 @@ MATRIX = [
     *_rows("POST", "/v1/auth/register", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/login", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/telegram", {422: ALL}, json={}),  # the signed payload IS the credential
+    # website sign-in through the login bot: closed (503) until its token is set
+    *_rows("POST", "/v1/auth/telegram/start", {503: ALL}),
+    *_rows("POST", "/v1/auth/telegram/status", {422: ALL}, json={}),
+    *_rows("POST", "/v1/auth/telegram/verify", {422: ALL}, json={}),
+    *_rows("POST", "/v1/telegram/login-webhook", {403: ALL}, json={}),
     *_rows("POST", "/v1/auth/refresh", {422: ALL}, json={}),
     *_rows("POST", "/v1/auth/logout", {422: ALL}, json={}),
     # --- /v1/predictions: any authenticated plan; tiering is by FIELD

@@ -369,6 +369,8 @@ def users(
             or_(
                 Identity.first_name.icontains(q, autoescape=True),
                 Identity.provider_subject.startswith(q, autoescape=True),
+                Identity.username.icontains(q.lstrip("@"), autoescape=True),
+                Identity.phone.contains(q, autoescape=True),
                 User.email.icontains(q, autoescape=True),
                 Organization.name.icontains(q, autoescape=True),
             )
@@ -408,6 +410,8 @@ def one_user(user_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
         "telegram_id": identity.provider_subject if identity else None,
         "language": identity.language_code if identity else None,
         "email": user.email,
+        "username": identity.username if identity else None,
+        "phone": identity.phone if identity else None,
         "plan": state.plan,
         "ends_at": state.ends_at,
         "joined_at": _as_utc(user.created_at),

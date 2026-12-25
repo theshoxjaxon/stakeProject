@@ -36,6 +36,7 @@ from src.api.routers import panel as panel_router
 from src.api.routers import payments as payments_router
 from src.api.routers import picks as picks_router
 from src.api.routers import predictions as predictions_router
+from src.api.routers import telegram_login as telegram_login_router
 from src.api.serializers import (
     MODEL_VERSION,
     PredictionLocked,
@@ -179,6 +180,7 @@ def _prediction_locked(request: Request, exc: PredictionLocked) -> JSONResponse:
 
 
 app.include_router(auth_router.router, prefix="/v1/auth", tags=["Auth"])
+app.include_router(telegram_login_router.router, prefix="/v1", tags=["Auth"])
 app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
 app.include_router(panel_router.router, prefix="/v1", tags=["Owner panel"])

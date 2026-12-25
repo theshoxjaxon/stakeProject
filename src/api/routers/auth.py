@@ -5,13 +5,14 @@ Mounted at /v1/auth by src/api/__init__.py.
 
 from __future__ import annotations
 
+import base64
 import logging
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -91,6 +92,12 @@ class MeResponse(BaseModel):
     user_id: str
     org_id: str
     email: str | None  # None for a Telegram-only account
+    name: str | None  # this and the rest of the block: from Telegram
+    telegram_id: str | None
+    username: str | None
+    language: str | None
+    phone: str | None
+    photo: str | None  # a data: URL
     role: str
     plan: str
     ends_at: datetime | None  # end of the current paid run; None on free
@@ -117,6 +124,8 @@ def _issue_token_pair(db: Session, user: User, org: Organization) -> TokenPair:
 )
 def register(body: RegisterRequest, db: Session = Depends(get_db)) -> TokenPair:
     """Create an organization and its first (owner) user, and log them in."""
+    if not config.EMAIL_SIGNUP:
+        raise HTTPException(status_code=403, detail={"error": "telegram_only"})
     existing = db.execute(
         select(User).where(User.email == body.email)
     ).scalar_one_or_none()
@@ -184,7 +193,7 @@ def _telegram_user_and_org(
     ).scalar_one_or_none()
     if identity is None:
         return None
-    # Keep the two display fields fresh; nothing else from the payload is stored.
+    # Keep the display fields fresh.
     identity.first_name, identity.language_code = tg.first_name, tg.language_code
     user = db.get(User, identity.user_id)
     return user, db.get(Organization, user.org_id)
@@ -224,6 +233,14 @@ def telegram_login(
         config.LOGIN_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,
     )  # fmt: skip
 
+    return sign_in_telegram(db, tg)
+
+
+def sign_in_telegram(
+    db: Session, tg: TelegramUser, profile: dict | None = None
+) -> TokenPair:
+    """A session for a person Telegram has vouched for; their account is created the first
+    time. `profile`: further Identity columns to save."""
     found = _telegram_user_and_org(db, tg)
     if found is None:
         org = Organization(name=(tg.first_name or "Telegram user")[:64])
@@ -256,6 +273,14 @@ def telegram_login(
     if not user.is_active:
         db.rollback()
         raise HTTPException(status_code=401, detail={"error": "invalid_credentials"})
+    if profile:
+        db.execute(
+            update(Identity)
+            .where(
+                Identity.provider == "telegram", Identity.provider_subject == str(tg.id)
+            )
+            .values(**profile)
+        )
     pair = _issue_token_pair(db, user, org)
     db.commit()
     return pair
@@ -322,10 +347,22 @@ def me(
     now = datetime.now(timezone.utc)
     state = plan_state(db, user.org_id, now)
     entitlements = entitlements_for(state.plan)
+    who = db.scalar(
+        select(Identity).where(
+            Identity.user_id == user.id, Identity.provider == "telegram"
+        )
+    )
+    photo = who.photo if who else None
     return MeResponse(
         user_id=str(user.id),
         org_id=str(user.org_id),
         email=user.email,
+        name=" ".join(filter(None, (who.first_name, who.last_name))) if who else None,
+        telegram_id=who.provider_subject if who else None,
+        username=who.username if who else None,
+        language=who.language_code if who else None,
+        phone=who.phone if who else None,
+        photo=photo and f"data:image/jpeg;base64,{base64.b64encode(photo).decode()}",
         role=user.role,
         plan=state.plan,
         ends_at=state.ends_at,

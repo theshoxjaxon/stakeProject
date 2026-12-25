@@ -221,6 +221,11 @@ LOGIN_RATE_WINDOW_SECONDS = max(1, _int("LOGIN_RATE_WINDOW_SECONDS", "60"))
 # client sends; unset, the endpoint answers 503 instead of guessing. It shares the login
 # rate limit, counted per verified Telegram id (and per IP through login_ip_ceiling).
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+# The separate bot that signs people in to the website with a 6-digit code
+# (src/api/routers/telegram_login.py). Unset: POST /v1/auth/telegram/start answers 503.
+LOGIN_BOT_TOKEN = os.getenv("LOGIN_BOT_TOKEN", "").strip()
+# Off: nobody can create an account with an e-mail address, only through Telegram.
+EMAIL_SIGNUP = _bool("EMAIL_SIGNUP", False)
 # Payments by transfer, approved by hand (src/api/routers/payments.py). The customer pays
 # to PAYMENT_CARD or PAYMENT_CLICK_URL; the bot asks the person whose Telegram id is
 # ADMIN_TELEGRAM_ID to approve. Checkout stays closed until the id and one of the two are set.

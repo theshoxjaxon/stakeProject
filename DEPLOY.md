@@ -17,6 +17,10 @@ Payments: set `ADMIN_TELEGRAM_ID` (send `/id` to the bot), `PAYMENT_CARD`, `PAYM
 `api`. The bot's webhook is set once, and again after a new bot token or API address:
 `railway run --service api venv/bin/python scripts/telegram_webhook.py <api url>`.
 
+Website sign-in: create a second bot in @BotFather, set `LOGIN_BOT_TOKEN` on `api`, then run once
+`railway run --service api venv/bin/python scripts/telegram_login_bot.py <api url> [avatar.jpg]`. Until then
+`POST /v1/auth/telegram/start` answers 503. E-mail sign-up is off unless `EMAIL_SIGNUP=true`.
+
 Owner panel: send `/admin` to the bot from the `ADMIN_TELEGRAM_ID` account. It asks for `ADMIN_PHONE` and
 `ADMIN_PASSWORD` (variables on `api`); every other account gets the ordinary welcome, and a 404 from `/v1/panel`.
 
@@ -85,6 +89,7 @@ R = required, O = optional (default is safe). Secrets are set in Railway, never 
 | `JWT_SECRET` | R, secret | `openssl rand -hex 32` | `src/core/security.py`: the app refuses to start without it |
 | `DASHBOARD_ORIGINS` | R | comma-separated exact origins, at most 3, e.g. `https://app.example.com` | CORS. Unset in production = the app refuses to start; `*`, paths, trailing slashes and a 4th origin are refused at start |
 | `TELEGRAM_BOT_TOKEN` | R for the Mini App | from @BotFather, secret | Signs the Mini App's `initData`; unset: `POST /v1/auth/telegram` answers 503 |
+| `LOGIN_BOT_TOKEN` | R for website sign-in | from @BotFather, secret, a different bot | Sends the 6-digit codes; unset: nobody can sign in on the website |
 | `ENVIRONMENT` | R | `production` | Anything but dev/local/test hides `/docs`, `/redoc`, `/openapi.json` |
 | `PLATFORM_ADMIN_ORG_ID` | R after step 6 | UUID of your own org | Unset: `/model/refit`, `/v1/admin/debug/client-ip` and `/v1/admin/billing/grant` fail closed |
 | `MODEL_PATH` | O | `elo` | Served model (default) |

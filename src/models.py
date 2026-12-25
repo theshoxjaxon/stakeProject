@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -413,8 +414,8 @@ class User(Base):
 class Identity(Base):
     """An external login for a user: (provider, provider_subject) is who the provider says.
 
-    Only what the provider's signed payload gives us and the product needs is kept:
-    the subject id, the first name and the language code. Nothing else from the payload.
+    The Mini App gives the subject id, first name and language. A website sign-in through
+    the login bot adds the rest; the phone number is the one the person shared themselves.
     """
 
     __tablename__ = "identities"
@@ -432,6 +433,13 @@ class Identity(Base):
     provider_subject: Mapped[str] = mapped_column(String(64), nullable=False)
     first_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     language_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    last_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # The smallest size Telegram has, a few KB. Deferred: lists never load it.
+    photo: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, deferred=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -85,7 +85,8 @@ CALLERS = {
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    from src import config
     from src.api import app
     from src.api.deps import get_db, get_redis
     from src.models import (
@@ -149,6 +150,7 @@ def client():
     # which fits the model against the configured Postgres. Set the state it
     # would have set (an unfitted engine) so routes that read it don't 500.
     app.state.goal_engine = GoalEngine()
+    monkeypatch.setattr(config, "EMAIL_SIGNUP", True)  # how most tests get an account
     try:
         c = TestClient(app)
         c.test_sessionmaker = session_local
