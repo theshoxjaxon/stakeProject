@@ -88,7 +88,7 @@ def my_picks(
                 "prediction_id": pick.prediction_id,
                 "outcome": pick.outcome,
                 "points": points(prediction, pick.outcome),
-                "match": web_row(prediction, viewer),
+                "match": web_row(prediction, viewer, own_pick=True),
             }
             for pick, prediction in rows
         ],

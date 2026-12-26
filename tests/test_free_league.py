@@ -1,8 +1,8 @@
-"""The free plan's one league, locked rows, and PUT /v1/me/free-league.
+"""A "one league" plan, locked rows, and PUT /v1/me/free-league.
 
-A free caller sees full predictions in the league they chose and LOCKED rows in every
-other: match info and the public track record, every prediction field null. Paid plans
-see everything. All of it is decided in serialize_prediction from entitlements.
+No plan is sold this way today (free is a sample, tests/test_free_sample.py), but the
+entitlement still exists: these tests switch the free plan to it. A caller sees full
+predictions in the league they chose and LOCKED rows in every other: the fixture only. All of it is decided in serialize_prediction from entitlements.
 """
 
 from __future__ import annotations
@@ -18,6 +18,11 @@ PREDICTION_FIELDS = (
     "probabilities", "predicted_outcome", "predicted_probability",
 )  # fmt: skip
 EPL, LIGA = "soccer_epl", "soccer_spain_la_liga"
+
+
+@pytest.fixture(autouse=True)
+def one_league(monkeypatch):
+    monkeypatch.setitem(config.ENTITLEMENTS["free"], "leagues", "one")
 
 
 def seed(client, league, *, settled=False, hours=3, tag=None):
@@ -101,7 +106,7 @@ def test_paid_plans_see_every_league_unlocked(client, auth_headers, plan):
     assert all(r["locked"] is False and r["probabilities"] for r in rows)
 
 
-def test_settled_results_stay_public_even_in_a_locked_league(client, auth_headers):
+def test_a_locked_row_hides_the_result(client, auth_headers):
     seed(client, LIGA, settled=True, hours=-30, tag="old")
     seed(client, LIGA, settled=False, hours=-1, tag="pending")
     headers = auth_headers("free", free_league=EPL)
@@ -111,8 +116,8 @@ def test_settled_results_stay_public_even_in_a_locked_league(client, auth_header
 
     settled = by_home["H-old"]
     assert settled["locked"] is True
-    assert settled["score"] == {"home": 2, "away": 1} and settled["result"] == "H"
-    assert settled["prediction_correct"] is True  # the public track record
+    assert settled["score"] is None and settled["result"] is None
+    assert settled["prediction_correct"] is None
     assert settled["probabilities"] is None and settled["predicted_outcome"] is None
     pending = by_home["H-pending"]
     assert pending["prediction_correct"] is None and pending["result"] is None

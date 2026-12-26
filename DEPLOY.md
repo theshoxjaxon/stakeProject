@@ -60,10 +60,11 @@ Layout, one Railway project, four services:
    `services: postgres:` block with `DATABASE_URL` pointing at it. Until then, do not enable Railway's
    "wait for CI"/auto-deploy on a plain push; deploy manually. (GitHub Actions no longer runs the pipeline.)
 5. **Odds API credits.** `TOURNAMENT_AUTO_DETECT` is on by default, so Champions League / Europa League odds
-   are fetched (2 credits per sport per run) although `MIN_TEAM_MATCHES` hides all of their fixtures (the clubs
-   have 0-1 completed matches; football-data covers only EPL, La Liga and the Bundesliga). Set
-   `TOURNAMENT_AUTO_DETECT=false` on `cron` until those leagues have history. Budget: 3 leagues x 2 = 6
-   credits/day for odds plus 2 per sport for scores, roughly 180-360 of the 500 free credits a month.
+   are fetched (2 credits per sport per run). `MIN_TEAM_MATCHES` hides a fixture unless both clubs have history,
+   so only games between clubs of the five leagues football-data covers appear. Budget: 3 leagues x 2 = 6
+   credits/day for odds plus 2 per sport for scores, roughly 180-360 of the 500 free credits a month. Serie A
+   and Ligue 1 are ready but off: with them (`DEFAULT_SPORTS` on `cron`, after `football_data load`) it is
+   roughly 300-700 a month, more than the free plan may allow.
 6. **Rotate before you deploy.** `ODDS_API_KEY` and `GEMINI_API_KEY` are in public git history
    (DOCUMENTATION.md section 14). Use new keys; generate a new `JWT_SECRET`. The Telegram bot token is a
    new secret: never commit it.
@@ -186,7 +187,7 @@ export DATABASE_URL='<DATABASE_PUBLIC_URL>'
 venv/bin/python -m alembic upgrade head                          # if the api has not deployed yet
 venv/bin/python -m alembic current                               # expect i9e5a1b3f7d6 (head)
 venv/bin/python -m src.football_data load --dry-run              # rolls back; expect "skipped (unmapped) 0"
-venv/bin/python -m src.football_data load                        # E0, SP1, D1, seasons 2324-2627
+venv/bin/python -m src.football_data load                        # E0, SP1, D1, I1, F1, seasons 2324-2627
 unset DATABASE_URL
 ```
 

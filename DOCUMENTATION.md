@@ -375,7 +375,8 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 | POST | `/model/refit` | re-fit the engine without restarting (platform operator only) |
 | GET | `/v1/predictions/today`, `/v1/predictions/{id}` | the next 24h of predictions / one prediction (402 if its league is locked for you) |
 | GET | `/v1/auth/me` | profile + `plan`, `ends_at`, `entitlements`, `free_league`, `free_league_changeable_at`, `needs_league_choice`, `available_leagues` (`{key, display_name}`) |
-| PUT | `/v1/me/free-league` `{league}` | choose the one league a free plan sees in full |
+| PUT | `/v1/me/free-league` `{league}` | choose the league of a "one league" plan (no plan is sold this way now) |
+| GET | `/v1/matches/{id}/info` | squads, scorers and each side's last five matches (ESPN's public feed, cached in Redis; `null` when it has nothing; 402 on a locked match) |
 | GET | `/v1/billing/plans` | public catalog: entitlements + prices (integer tiyin and a display string) |
 | GET | `/v1/billing/subscription` | your org's current plan, when it ends, and its history |
 | POST | `/v1/admin/billing/grant` `{org_id, plan, days, reason}` | give an org a plan by hand (platform operator only) |
@@ -418,7 +419,7 @@ public catalog.
 
 | | free | pro | max |
 |---|---|---|---|
-| leagues | the one you choose | all | all |
+| leagues | a sample: 4 matches per 48 hours | EPL, La Liga, Bundesliga | all |
 | requests / day | 100 | 10 000 | 100 000 |
 | deep stats (`model_version`, `settlement`) | – | – | yes |
 | betting fields (behind `BETTING_FIELDS_ENABLED`) | – | yes | yes |
@@ -444,14 +445,21 @@ order copies the price at creation, so a catalog change never alters it. The `or
 do, an operator grants plans with `POST /v1/admin/billing/grant` (the admin's id and the
 reason are stored on the subscription and logged).
 
-**Free plan: one league.** A free user picks a league with `PUT /v1/me/free-league`
-(only leagues that have predictions). Their first choice does not start a clock — that
-leaves one free correction — and every change after that is limited to once per 7 days
-(429 with `available_at`). Predictions in any other league come back as **locked rows**:
-teams, kickoff, league and — once settled — the score, the result and `prediction_correct`
-(the public track record), with every prediction field `null`, `locked: true` and
-`required_plan: "pro"`. A direct `GET /v1/predictions/{id}` of a locked row is **402**.
-Until a free user has chosen, everything is locked and `needs_league_choice` is `true`.
+**Who sees what.** `ENTITLEMENTS[plan]["leagues"]` in `src/config.py` decides:
+
+- free is `"sample"`: the first `FREE_MATCHES` (4) EPL / La Liga / Bundesliga matches of each
+  fixed 48-hour window (`src/billing/sample.py`), the same for everyone. A window opens when
+  it starts; past samples stay open with their results. Signed-out visitors get only the
+  finished ones. The apps' texts say "4": change them together.
+- pro is a tuple of league keys, max is `"all"`.
+
+Any other match is a **locked row**: teams, kickoff and league only. Every prediction field,
+the score, the result and `prediction_correct` are `null`, `locked` is `true` and
+`required_plan` names the cheapest plan that opens it. `/v1/matches/history` leaves locked rows
+out; a user's own pick keeps its result. A direct `GET /v1/predictions/{id}` of a locked row is
+**402**, and so is `POST /predict` for a club outside the plan's leagues. The aggregate
+`/v1/matches/stats` stays public. (`"one"`, a league the user picks, still works as an
+entitlement but no plan uses it.)
 
 **List endpoints** (`/v1/predictions/today`, `/history`, `/upcoming`) return
 `{items, needs_league_choice, next_offset}`; `next_offset` is `null` on the last page.

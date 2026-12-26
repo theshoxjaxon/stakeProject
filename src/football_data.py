@@ -1,6 +1,6 @@
 """Load historical results and closing odds from football-data.co.uk (0 Odds API credits).
 
-    python -m src.football_data load                 # EPL, La Liga, Bundesliga x 2023/24..2026/27
+    python -m src.football_data load                 # the five leagues x 2023/24..2026/27
     python -m src.football_data load --dry-run       # do everything, then roll back
     python -m src.football_data load --allow-unmapped
 
@@ -37,6 +37,8 @@ LEAGUES = {
     "E0": "soccer_epl",
     "SP1": "soccer_spain_la_liga",
     "D1": "soccer_germany_bundesliga",
+    "I1": "soccer_italy_serie_a",
+    "F1": "soccer_france_ligue_one",
 }
 SEASONS = ("2324", "2425", "2526", "2627")
 URL = "https://www.football-data.co.uk/mmz4281/{season}/{division}.csv"

@@ -2,7 +2,8 @@
 
 serialize_prediction takes (prediction, entitlements, user_context). Tests mostly think
 in plans ("what does a pro caller see?"), so this resolves the plan's entitlements and,
-for a free caller, a chosen league (default: the league the test rows use).
+for a free caller, whether the row is in the free sample (default: yes, when its league
+is the one the test rows use).
 """
 
 from __future__ import annotations
@@ -18,6 +19,11 @@ def serialize_prediction(
     return _serialize(
         prediction,
         entitlements_for(plan),
-        UserContext(free_league=free_league),
+        UserContext(
+            free_league,
+            frozenset(
+                {prediction.match_id} if prediction.league == free_league else ()
+            ),
+        ),
         **kwargs,
     )

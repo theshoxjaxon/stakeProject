@@ -35,6 +35,7 @@ from src.database import get_engine
 from src.billing.access import Access, UserContext
 from src.billing.entitlements import PLAN_RANK, entitlements_for, lowest_plan_with
 from src.billing.plans import plan_state
+from src.billing.sample import free_sample
 from src.billing.service import plan_cache_key
 from src.models import ApiKey, User
 
@@ -268,7 +269,8 @@ def get_access(
                 User.org_id == uuid.UUID(principal.org_id),
             )
         ).scalar_one_or_none()
-    return Access(plan, entitlements, UserContext(free_league=free_league))
+    sample = free_sample(db) if entitlements["leagues"] == "sample" else frozenset()
+    return Access(plan, entitlements, UserContext(free_league, sample))
 
 
 def require_plan(minimum: str):
@@ -477,8 +479,8 @@ def refit_limit(redis_client: redis_lib.Redis = Depends(get_redis)) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The web feed: readable signed out. No credential = a visitor with free entitlements
-# and no league, so every row is served locked (match info + public track record).
+# The web feed: readable signed out. No credential = a visitor: every upcoming row is
+# served locked, and only the free sample's finished matches are open.
 # A credential that IS sent must be valid: a bad one is 401, never a silent downgrade.
 # ---------------------------------------------------------------------------
 
@@ -497,7 +499,8 @@ def get_viewer(
 ) -> Viewer:
     if credentials is None:
         _web_limit(redis_client, f"ip:{client_ip(request)}")
-        return Viewer(None, Access("free", entitlements_for("free"), UserContext()))
+        finished = UserContext(sample=free_sample(db, settled_only=True))
+        return Viewer(None, Access("free", entitlements_for("free"), finished))
     principal = current_principal(credentials, db)
     if principal.user_id is None:  # API keys use the metered /v1/predictions routes
         raise HTTPException(

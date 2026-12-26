@@ -91,7 +91,7 @@ def test_the_catalog_does_not_advertise_what_is_not_enforced_or_served_yet(
         assert "early_hours" not in plan["entitlements"]
         assert "ai_preview" not in plan["entitlements"]
     assert plans[2]["entitlements"]["api_keys"] is True
-    assert plans[0]["entitlements"]["leagues"] == "one"
+    assert plans[0]["entitlements"]["leagues"] == "sample"
 
 
 def test_only_active_prices_are_listed(client, prices):

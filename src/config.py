@@ -140,7 +140,8 @@ BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
 # What each plan includes — the ONLY place plan names meet capabilities. Code gates on
 # these keys, never on a plan name (src/billing/entitlements.py), so a plan's contents
 # can change here without touching a router.
-#   leagues           "one" (the league the user picked) or "all"
+#   leagues           "sample" (FREE_MATCHES per 48 hours, src/billing/sample.py), a tuple of
+#                     league keys, "one" (the league the user picked) or "all"
 #   requests_per_day  daily API quota per organisation
 #   delay_hours       hours after kickoff before probabilities show (0 = live)
 #   deep_stats        model_version + the settlement block
@@ -151,9 +152,11 @@ BETTING_FIELDS_ENABLED = _bool("BETTING_FIELDS_ENABLED", False)
 #   TODO(early_access): decide the baseline publish window, then gate on this; until then
 #   it must not be advertised.
 PLAN_ORDER = ("free", "pro", "max")  # lowest to highest
+CORE_LEAGUES = ("soccer_epl", "soccer_spain_la_liga", "soccer_germany_bundesliga")
+FREE_MATCHES = 4  # open per 48 hours on the free plan; the apps' texts say "4" too
 ENTITLEMENTS = {
     "free": {
-        "leagues": "one",
+        "leagues": "sample",
         "requests_per_day": 100,
         "delay_hours": 0,
         "deep_stats": False,
@@ -163,7 +166,7 @@ ENTITLEMENTS = {
         "early_hours": 0,
     },
     "pro": {
-        "leagues": "all",
+        "leagues": CORE_LEAGUES,
         "requests_per_day": 10_000,
         "delay_hours": 0,
         "deep_stats": False,
@@ -237,7 +240,9 @@ MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip()  # the button under /start
 # Telegram account ADMIN_TELEGRAM_ID, which must also type this phone number and password.
 ADMIN_PHONE = "".join(c for c in os.getenv("ADMIN_PHONE", "") if c.isdigit())
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
-ORDER_RATE_LIMIT = max(1, _int("ORDER_RATE_LIMIT", "5"))  # payment claims per user per day
+ORDER_RATE_LIMIT = max(
+    1, _int("ORDER_RATE_LIMIT", "5")
+)  # payment claims per user per day
 REGISTER_RATE_LIMIT = max(1, _int("REGISTER_RATE_LIMIT", "3"))
 REGISTER_RATE_WINDOW_SECONDS = max(1, _int("REGISTER_RATE_WINDOW_SECONDS", "3600"))
 # The web feed (/v1/matches, /v1/leaderboard, picks): per user, or per IP when signed out.

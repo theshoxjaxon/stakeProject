@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from src.billing.entitlements import required_plan_for_all_leagues
+from src.billing.entitlements import required_plan_for
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,8 @@ class UserContext:
     # The one league a free-plan user picked (an Odds API sport key); None until chosen.
     # API-key callers have no user, so it is always None for them.
     free_league: str | None = None
+    # Match ids open to a caller whose entitlements say leagues == "sample".
+    sample: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -27,17 +29,25 @@ class Access:
 
 
 def league_unlocked(
-    entitlements: dict[str, Any], user_context: UserContext, league: str | None
+    entitlements: dict[str, Any],
+    user_context: UserContext,
+    league: str | None,
+    match_id: str | None = None,
 ) -> bool:
-    """May this caller see predictions for `league`?"""
-    if entitlements["leagues"] == "all":
+    """May this caller see the prediction for this match of `league`?"""
+    leagues = entitlements["leagues"]
+    if leagues == "all":
         return True
-    return league is not None and league == user_context.free_league
+    if leagues == "sample":
+        return match_id in user_context.sample
+    if leagues == "one":
+        return league is not None and league == user_context.free_league
+    return league in leagues
 
 
-def locked_required_plan() -> str | None:
-    """The plan that unlocks every league (what a locked row tells the UI to sell)."""
-    return required_plan_for_all_leagues()
+def locked_required_plan(league: str | None) -> str | None:
+    """The cheapest plan that opens all of `league` (what a locked row sells)."""
+    return required_plan_for(league)
 
 
 def needs_league_choice(

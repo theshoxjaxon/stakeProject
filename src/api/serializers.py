@@ -7,14 +7,13 @@ require_plan, daily quotas — is in src/api/deps.py.)
 
 What the entitlements decide:
 
-- leagues:        "all", or "one" = only the league in user_context.free_league. A
-                  prediction in any other league is LOCKED: the row still carries the
-                  match info (teams, kickoff, league, score and result once settled)
-                  but every prediction field is null, `locked` is true and
-                  `required_plan` names the plan that unlocks it. Honesty first: the
-                  public track record (settled result + prediction_correct) stays
-                  visible on locked rows too. A direct lookup of a locked prediction
-                  raises PredictionLocked (the API answers 402).
+- leagues:        "all", the league keys a plan covers, or "sample" = the match ids in
+                  user_context.sample. Any other prediction is LOCKED: the row carries
+                  only the fixture (teams, kickoff, league); every prediction field, the
+                  score and the result are null, `locked` is true and `required_plan`
+                  names the plan that unlocks it. The one exception is a caller's own
+                  pick (`own_pick`), whose result they may always see. A direct lookup of
+                  a locked prediction raises PredictionLocked (the API answers 402).
 - delay_hours:    probabilities appear only this long after kickoff (0 = live).
 - deep_stats:     + model_version and the settlement block (result_settled,
                   actual_outcome, settled_at); feature_breakdown is reserved, always null.
@@ -22,7 +21,7 @@ What the entitlements decide:
                   profit in settlement) — only while BETTING_FIELDS_ENABLED is on, which
                   is off by default: nobody sees them.
 
-Every tier gets the final score, the actual result (H/D/A) and, wherever the
+Every open row has the final score, the actual result (H/D/A) and, wherever the
 probabilities are visible, the model's predicted outcome, its probability and whether
 it was right. was_win / profit describe a staked bet, not the model's pick.
 
@@ -56,7 +55,8 @@ INVALID_PROBABILITIES = "invalid_probabilities"
 
 def _as_utc(dt: datetime | None) -> datetime | None:
     """Normalize to aware UTC (naive DateTime columns are stored as UTC). Every time we
-    serve goes through here: without an offset in the JSON, browsers read it as local."""
+    serve goes through here: without an offset in the JSON, browsers read it as local.
+    """
     if dt is None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
@@ -95,7 +95,7 @@ def _probabilities_visible(prediction: Any, entitlements: dict) -> bool:
 def _result_fields(
     prediction: Any, probabilities_visible: bool, settled_is_public: bool = False
 ) -> dict:
-    """The track-record fields every plan gets (never was_win / profit).
+    """The track-record fields of an open row (never was_win / profit).
 
     score / result are public facts about a finished match: no delay. The
     predicted outcome is the model's most likely side (ties: home, draw, away),
@@ -103,8 +103,8 @@ def _result_fields(
     visibility as the probabilities themselves. Unknown values are None, not
     guessed.
 
-    `settled_is_public` is for a LOCKED row: its pick stays hidden, but once the match
-    is settled `prediction_correct` is the public track record and is shown anyway.
+    `settled_is_public` is for a LOCKED row the caller made a pick on: the model's pick
+    stays hidden, but once settled `prediction_correct` is shown anyway.
     """
     match = prediction.match
     score = (
@@ -164,19 +164,23 @@ def serialize_prediction(
     user_context: UserContext,
     *,
     raise_if_locked: bool = False,
+    own_pick: bool = False,
 ) -> dict:
     """Serialize one prediction for a caller with these entitlements.
 
-    A prediction outside the caller's leagues becomes a locked row (match info and the
-    public track record, every prediction field null) — or, with `raise_if_locked`
+    A prediction the caller's plan does not cover becomes a locked row (the fixture
+    only; plus its result when it is their `own_pick`) — or, with `raise_if_locked`
     (a direct lookup by id), raises PredictionLocked.
     """
-    if not league_unlocked(entitlements, user_context, prediction.league):
+    if not league_unlocked(
+        entitlements, user_context, prediction.league, prediction.match_id
+    ):
         if raise_if_locked:
             raise PredictionLocked(
-                locked_required_plan(), needs_league_choice(entitlements, user_context)
+                locked_required_plan(prediction.league),
+                needs_league_choice(entitlements, user_context),
             )
-        return _locked_row(prediction)
+        return _locked_row(prediction, own_pick)
 
     usable = _probabilities_usable(prediction)
     tier_visible = _probabilities_visible(prediction, entitlements)
@@ -217,8 +221,11 @@ def serialize_prediction(
     return out
 
 
-def _locked_row(prediction: Any) -> dict:
-    """Match info and the public track record only; every prediction field is null."""
+def _locked_row(prediction: Any, show_result: bool) -> dict:
+    """The fixture only; the result too when `show_result`."""
+    result = _result_fields(
+        prediction, probabilities_visible=False, settled_is_public=True
+    )
     return {
         "id": prediction.id,
         "match_id": prediction.match_id,
@@ -229,13 +236,11 @@ def _locked_row(prediction: Any) -> dict:
         "kickoff": _as_utc(prediction.kickoff),
         "league": prediction.league,
         "locked": True,
-        "required_plan": locked_required_plan(),
+        "required_plan": locked_required_plan(prediction.league),
         "probabilities": None,
         "delayed": False,
         "unavailable_reason": None,
-        **_result_fields(
-            prediction, probabilities_visible=False, settled_is_public=True
-        ),
+        **(result if show_result else dict.fromkeys(result)),
     }
 
 
@@ -244,7 +249,7 @@ def serialize_upcoming_match(
 ) -> dict:
     """An upcoming fixture. Match info is public; `locked` says whether this caller's
     entitlements cover its league (so the UI can show a lock before they tap it)."""
-    locked = not league_unlocked(entitlements, user_context, match.sport_key)
+    locked = not league_unlocked(entitlements, user_context, match.sport_key, match.id)
     return {
         "id": match.id,
         "date": _as_utc(match.date),
@@ -253,7 +258,7 @@ def serialize_upcoming_match(
         "status": match.status,
         "sport_key": match.sport_key,
         "locked": locked,
-        "required_plan": locked_required_plan() if locked else None,
+        "required_plan": locked_required_plan(match.sport_key) if locked else None,
     }
 
 

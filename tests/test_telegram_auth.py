@@ -175,7 +175,7 @@ def test_the_first_login_creates_a_user_and_a_free_personal_org(client, telegram
         "/v1/auth/me", headers={"Authorization": f"Bearer {pair['access_token']}"}
     ).json()
     assert me["email"] is None and me["role"] == "owner" and me["plan"] == "free"
-    assert me["needs_league_choice"] is True
+    assert me["needs_league_choice"] is False
 
     with client.test_sessionmaker() as session:
         user = session.get(User, uuid.UUID(me["user_id"]))

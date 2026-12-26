@@ -151,6 +151,9 @@ def client(monkeypatch):
     # would have set (an unfitted engine) so routes that read it don't 500.
     app.state.goal_engine = GoalEngine()
     monkeypatch.setattr(config, "EMAIL_SIGNUP", True)  # how most tests get an account
+    # One endless free-sample window, or "3 hours from now" would sometimes be in the next
+    # one. tests/test_free_sample.py covers the real windows.
+    monkeypatch.setattr("src.billing.sample.window_of", lambda moment: 0)
     try:
         c = TestClient(app)
         c.test_sessionmaker = session_local
@@ -189,8 +192,8 @@ def give_plan(client):
 def auth_headers(client, monkeypatch):
     """``auth_headers("pro")`` -> Authorization header for a caller in a fresh org.
 
-    Users start with free_league="soccer_epl" (what the seeded predictions use), so a
-    free caller sees them unlocked; pass ``free_league=None`` for one who hasn't chosen.
+    Users start with free_league="soccer_epl", which only matters to a plan whose
+    entitlements say leagues == "one" (tests/test_free_league.py); pass ``free_league=None`` for one who hasn't chosen.
 
     Rows are written straight to the DB (not via /register, which would force
     free/owner) and the JWT is minted directly. A paid plan is a running subscription

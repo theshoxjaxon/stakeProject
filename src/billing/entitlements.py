@@ -26,5 +26,9 @@ def lowest_plan_with(allows: Callable[[dict[str, Any]], bool]) -> str | None:
     return None
 
 
-def required_plan_for_all_leagues() -> str | None:
-    return lowest_plan_with(lambda e: e["leagues"] == "all")
+def required_plan_for(league: str | None) -> str | None:
+    """The cheapest plan that covers `league` in full."""
+    return lowest_plan_with(
+        lambda e: e["leagues"] == "all"
+        or (isinstance(e["leagues"], tuple) and league in e["leagues"])
+    )

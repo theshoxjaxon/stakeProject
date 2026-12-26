@@ -176,7 +176,9 @@ def test_the_alias_file_is_well_formed() -> None:
     assert len(set(keys)) == len(keys), "a football-data name is listed twice"
     assert len(set(targets)) == len(targets), "two football-data names map to one club"
     assert {r["division"] for r in rows} <= set(fd.LEAGUES)
-    assert {r["status"] for r in rows} <= {"exact", "rule", "manual", "historical_only"}
+    assert {r["status"] for r in rows} <= {
+        "exact", "rule", "manual", "historical_only", "unverified",
+    }  # fmt: skip
     assert all(r["odds_api_name"].strip() for r in rows)
 
 

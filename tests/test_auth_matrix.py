@@ -171,6 +171,10 @@ MATRIX = [
     *_rows("GET", "/v1/matches/leagues", _feed(200)),
     *_rows("GET", "/v1/matches/stats", _feed(200)),
     *_rows("GET", "/v1/matches/{prediction_id}", _feed(404), path="/v1/matches/999999"),
+    *_rows(
+        "GET", "/v1/matches/{prediction_id}/info", _feed(404),
+        path="/v1/matches/999999/info",
+    ),  # fmt: skip
     *_rows("GET", "/v1/leaderboard", _feed(200)),
     # picks: signed-in users only
     *_rows("GET", "/v1/me/picks", _user(200)),

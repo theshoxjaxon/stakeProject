@@ -47,17 +47,14 @@ def _me(client, headers):
     return resp.json()
 
 
-def test_a_free_user_sees_free_entitlements_and_must_choose_a_league(
-    client, auth_headers
-):
+def test_a_free_user_sees_free_entitlements(client, auth_headers):
     me = _me(client, auth_headers("free", free_league=None))
 
     assert me["plan"] == "free" and me["ends_at"] is None
-    assert me["entitlements"]["leagues"] == "one"
+    assert me["entitlements"]["leagues"] == "sample"
     assert me["entitlements"]["api_keys"] is False
     assert me["free_league"] is None and me["free_league_display_name"] is None
-    assert me["free_league_changeable_at"] is None  # may choose right now
-    assert me["needs_league_choice"] is True
+    assert me["needs_league_choice"] is False  # a sample needs no choice
 
 
 def test_a_paid_user_sees_the_end_of_their_run_and_their_entitlements(

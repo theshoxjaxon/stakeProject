@@ -1,7 +1,7 @@
 """The web app's feed: upcoming predictions, settled history, leagues, model accuracy.
 
-Mounted at /v1/matches. Readable signed out (deps.get_viewer): a visitor gets every row
-locked, i.e. the match info plus the public track record. Field gating stays entirely in
+Mounted at /v1/matches. Readable signed out (deps.get_viewer): a visitor gets upcoming
+rows locked (the fixture only). Lists of finished matches hold open rows only. Field gating stays entirely in
 serialize_prediction. Each row also carries `league_name` for display.
 """
 
@@ -10,11 +10,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import redis as redis_lib
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select, true
 from sqlalchemy.orm import Session, selectinload
 
-from src.api.deps import Viewer, get_db, get_viewer
+from src.api.deps import Viewer, get_db, get_redis, get_viewer
 from src.api.serializers import (
     _as_utc,
     _probabilities_usable,
@@ -22,6 +23,7 @@ from src.api.serializers import (
     serialize_prediction,
 )
 from src.leagues import available_leagues, display_name
+from src.match_info import match_info
 from src.match_queries import get_bet_history
 from src.models import Match, Prediction
 from src.outcomes import normalize_outcome, outcome_from_scores
@@ -36,12 +38,27 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)  # columns are naive UTC
 
 
-def web_row(prediction: Any, viewer: Viewer) -> dict:
+def web_row(prediction: Any, viewer: Viewer, *, own_pick: bool = False) -> dict:
     row = serialize_prediction(
-        prediction, viewer.access.entitlements, viewer.access.user_context
+        prediction,
+        viewer.access.entitlements,
+        viewer.access.user_context,
+        own_pick=own_pick,
     )
     row["league_name"] = display_name(prediction.league) if prediction.league else None
     return row
+
+
+def _open_to(viewer: Viewer) -> Any:
+    """league_unlocked (src/billing/access.py) as a WHERE clause, so pages stay full."""
+    leagues, context = viewer.access.entitlements["leagues"], viewer.access.user_context
+    if leagues == "all":
+        return true()
+    if leagues == "sample":
+        return Prediction.match_id.in_(context.sample)
+    if leagues == "one":
+        return Prediction.league == context.free_league
+    return Prediction.league.in_(leagues)
 
 
 @router.get("")
@@ -105,8 +122,8 @@ def history(
     viewer: Viewer = Depends(get_viewer),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Settled predictions, newest first."""
-    stmt = get_bet_history(settled_only=True)
+    """Settled predictions this caller's plan opens, newest first."""
+    stmt = get_bet_history(settled_only=True).where(_open_to(viewer))
     if league:
         stmt = stmt.where(Prediction.league == league)
     rows = db.execute(stmt.limit(limit + 1).offset(offset)).scalars().all()
@@ -221,15 +238,7 @@ def _form(db: Session, team: str, before: datetime) -> list[str]:
     return form
 
 
-@router.get("/{prediction_id}")
-def one(
-    prediction_id: int,
-    viewer: Viewer = Depends(get_viewer),
-    db: Session = Depends(get_db),
-) -> dict:
-    """One prediction, plus both teams' recent results (public facts). Locked rows are
-    returned locked (unlike /v1/predictions/{id}'s 402) so the match page can show the
-    fixture and offer the way to open it."""
+def _find(db: Session, prediction_id: int) -> Prediction:
     prediction = db.execute(
         select(Prediction)
         .options(selectinload(Prediction.match))
@@ -237,7 +246,46 @@ def one(
     ).scalar_one_or_none()
     if prediction is None:
         raise HTTPException(status_code=404, detail={"error": "not_found"})
+    return prediction
+
+
+@router.get("/{prediction_id}/info")
+def info(
+    prediction_id: int,
+    viewer: Viewer = Depends(get_viewer),
+    db: Session = Depends(get_db),
+    redis_client: redis_lib.Redis = Depends(get_redis),
+) -> dict | None:
+    """Squads, scorers and each side's last five matches (src/match_info.py), or null when
+    the source has nothing. 402 on a locked match: scores are part of what a plan opens.
+    """
+    prediction = _find(db, prediction_id)
+    serialize_prediction(
+        prediction,
+        viewer.access.entitlements,
+        viewer.access.user_context,
+        raise_if_locked=True,
+    )
+    match = prediction.match
+    wanted = (match.id, prediction.league, prediction.kickoff or match.date,
+              match.home_team, match.away_team)  # fmt: skip
+    db.close()  # give the connection back before waiting on the network
+    return match_info(redis_client, *wanted)
+
+
+@router.get("/{prediction_id}")
+def one(
+    prediction_id: int,
+    viewer: Viewer = Depends(get_viewer),
+    db: Session = Depends(get_db),
+) -> dict:
+    """One prediction; an open one also has both teams' recent form. Locked rows are
+    returned locked (unlike /v1/predictions/{id}'s 402) so the match page can show the
+    fixture and offer the way to open it."""
+    prediction = _find(db, prediction_id)
     row = web_row(prediction, viewer)
+    if row["locked"]:
+        return row
     before = prediction.kickoff or prediction.match.date
     row["form"] = {
         side: _form(db, team, before) for side, team in row["fixture"].items()

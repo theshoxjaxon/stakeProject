@@ -42,9 +42,7 @@ def _settle(client, prediction_id, outcome):
         s.commit()
 
 
-def test_a_visitor_sees_fixtures_and_the_track_record_but_no_probabilities(
-    client, seed
-):
+def test_a_visitor_sees_upcoming_fixtures_locked_and_the_free_results(client, seed):
     up, done = seed(), seed(hours=-30, result="H")
     [row] = client.get("/v1/matches").json()["items"]
     assert (row["id"], row["locked"], row["probabilities"]) == (up, True, None)
@@ -54,12 +52,12 @@ def test_a_visitor_sees_fixtures_and_the_track_record_but_no_probabilities(
     )  # browsers read a bare time as local
     [old] = client.get("/v1/matches/history").json()["items"]
     assert old["id"] == done and old["prediction_correct"] is True
-    assert old["probabilities"] is None and old["predicted_outcome"] is None
+    assert old["score"] == {"home": 1, "away": 0} and old["result"] == "H"
     assert client.get(f"/v1/matches/{up}").json()["probabilities"] is None
 
 
-def test_a_free_user_sees_only_the_chosen_league(client, seed, auth_headers):
-    mine, other = seed(), seed(league="soccer_spain_la_liga")
+def test_a_free_user_sees_only_the_sample(client, seed, auth_headers):
+    mine, other = seed(), seed(league="soccer_italy_serie_a")
     items = client.get("/v1/matches", headers=auth_headers("free")).json()["items"]
     assert {i["id"]: i["locked"] for i in items} == {mine: False, other: True}
 
@@ -104,10 +102,12 @@ def test_a_day_holds_finished_and_coming_matches(client, seed):
         assert r.status_code == 422
 
 
-def test_a_match_carries_recent_form_from_each_side(client, seed):
+def test_an_open_match_carries_recent_form_from_each_side(client, seed, auth_headers):
     for hours in (-24 * 9, -24 * 8):  # Arsenal beat Chelsea 1-0 twice
         seed(hours=hours, result="H")
-    body = client.get(f"/v1/matches/{seed()}").json()
+    url = f"/v1/matches/{seed()}"
+    assert "form" not in client.get(url).json()  # locked for a visitor
+    body = client.get(url, headers=auth_headers("pro")).json()
     assert body["form"] == {"home_team": ["W", "W"], "away_team": ["L", "L"]}
     assert body["updated_at"]
 
@@ -151,7 +151,7 @@ def test_picks_are_refused_after_kickoff_and_on_locked_leagues(
         409,
         "match_started",
     )
-    locked = seed(league="soccer_spain_la_liga")
+    locked = seed(league="soccer_italy_serie_a")
     assert client.put(f"/v1/me/picks/{locked}", json=pick, headers=h).status_code == 402
     bad = client.put(f"/v1/me/picks/{seed()}", json={"outcome": "X"}, headers=h)
     assert bad.status_code == 422

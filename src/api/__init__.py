@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from src.api.deps import (
@@ -79,6 +79,7 @@ DASHBOARD_ORIGINS = config.dashboard_origins()
 # ready", and everything that serves stored predictions keeps working.
 # ---------------------------------------------------------------------------
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
@@ -135,9 +136,7 @@ async def lifespan(app: FastAPI):
 # /docs, /redoc and /openapi.json publish the whole API surface: served only for
 # a recognised dev ENVIRONMENT (see src/config.py) — every other value hides them.
 _docs = (
-    {}
-    if DOCS_ENABLED
-    else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    {} if DOCS_ENABLED else {"docs_url": None, "redoc_url": None, "openapi_url": None}
 )
 
 app = FastAPI(
@@ -185,7 +184,9 @@ app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
 app.include_router(panel_router.router, prefix="/v1", tags=["Owner panel"])
 app.include_router(payments_router.router, prefix="/v1", tags=["Payments"])
-app.include_router(predictions_router.router, prefix="/v1/predictions", tags=["Predictions"])
+app.include_router(
+    predictions_router.router, prefix="/v1/predictions", tags=["Predictions"]
+)
 app.include_router(matches_router.router, prefix="/v1/matches", tags=["Web feed"])
 app.include_router(picks_router.router, prefix="/v1", tags=["Picks"])
 app.include_router(org_router.router, prefix="/v1/org", tags=["Organization"])
@@ -265,6 +266,7 @@ class TournamentOut(BaseModel):
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
 
 @app.get("/healthz", tags=["System"], summary="Liveness probe")
 def healthz() -> dict:
@@ -384,8 +386,8 @@ def prediction_history(
       is the offset of the next page, or null on the last one
 
     Returns {items, needs_league_choice, next_offset}. Rows are gated by
-    serialize_prediction exactly like /v1/predictions (locked leagues keep their
-    match info and public result).
+    serialize_prediction exactly like /v1/predictions (locked rows keep the fixture
+    only, without the result).
     Always ordered by kickoff: ordering by profit/outcome would leak the
     hidden ordering of fields a free or pro caller isn't allowed to see, so
     `sort_by` is rejected instead of being silently ignored.
@@ -411,6 +413,30 @@ def prediction_history(
     return list_page(items, access.entitlements, access.user_context, next_offset)
 
 
+def _require_teams_in_plan(db: Session, access: Access, *teams: str) -> None:
+    """402 for a club known only from leagues this plan does not cover, or /predict would
+    hand out the forecasts that /v1/matches keeps locked."""
+    leagues = access.entitlements["leagues"]
+    if not isinstance(leagues, tuple):
+        return
+    for team in teams:
+        played = set(
+            db.scalars(
+                select(Match.sport_key)
+                .where(
+                    or_(Match.home_team == team, Match.away_team == team),
+                    Match.sport_key.is_not(None),
+                )
+                .distinct()
+            )
+        )
+        if played and played.isdisjoint(leagues):
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail={"error": "upgrade_required", "required_plan": "max"},
+            )
+
+
 @app.post(
     "/predict",
     response_model=PredictResponse,
@@ -422,6 +448,7 @@ def predict(
     body: PredictRequest,
     request: Request,
     db: Session = Depends(get_db),
+    access: Access = Depends(get_access),
 ) -> PredictResponse:
     """
     Run the configured model (`MODEL_PATH`) for a single fixture and return probabilities.
@@ -438,6 +465,7 @@ def predict(
     - Over 2.5 goals and Both Teams to Score probabilities
     - Full 6×6 score probability matrix for custom market construction
     """
+    _require_teams_in_plan(db, access, body.home_team, body.away_team)
     ge: GoalEngine = request.app.state.goal_engine
     if config.MODEL_PATH == "dc" and not ge.teams:
         raise HTTPException(
@@ -499,7 +527,9 @@ def refit_model(
             db.commit()
         except Exception as exc:  # noqa: BLE001 — same degrade pattern as the dc refit
             db.rollback()
-            logger.error("Elo rebuild FAILED; keeping the stored ratings.", exc_info=True)
+            logger.error(
+                "Elo rebuild FAILED; keeping the stored ratings.", exc_info=True
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Model refit failed (see the server log); the stored ratings are unchanged.",
@@ -524,7 +554,9 @@ def refit_model(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
-    except Exception as exc:  # noqa: BLE001 — never lose the working model to a bad refit
+    except (
+        Exception
+    ) as exc:  # noqa: BLE001 — never lose the working model to a bad refit
         logger.error(
             "GoalEngine refit FAILED; keeping the previous model.", exc_info=True
         )

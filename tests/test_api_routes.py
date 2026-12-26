@@ -237,10 +237,9 @@ def test_predictions_today_lists_fixtures_in_next_24h(client) -> None:
     assert len(body["items"]) == 1
     row = body["items"][0]
     assert row["fixture"] == {"home_team": "Arsenal", "away_team": "Chelsea"}
-    # a freshly registered free user has not chosen a league: the match is listed,
-    # the prediction is locked, and the envelope says why.
-    assert row["locked"] is True and row["probabilities"] is None
-    assert body["needs_league_choice"] is True and body["next_offset"] is None
+    # the only match around is in the free sample, so a new free user sees it in full
+    assert row["locked"] is False and row["probabilities"]
+    assert body["needs_league_choice"] is False and body["next_offset"] is None
 
 
 def test_predictions_today_excludes_fixtures_outside_window(client) -> None:
