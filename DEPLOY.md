@@ -93,7 +93,7 @@ R = required, O = optional (default is safe). Secrets are set in Railway, never 
 | `LOGIN_BOT_TOKEN` | R for website sign-in | from @BotFather, secret, a different bot | Sends the 6-digit codes; unset: nobody can sign in on the website |
 | `ENVIRONMENT` | R | `production` | Anything but dev/local/test hides `/docs`, `/redoc`, `/openapi.json` |
 | `PLATFORM_ADMIN_ORG_ID` | R after step 6 | UUID of your own org | Unset: `/model/refit`, `/v1/admin/debug/client-ip` and `/v1/admin/billing/grant` fail closed |
-| `MODEL_PATH` | O | `elo` | Served model (default) |
+| `MODEL_PATH` | O | `blend` | Served model (default); `elo` goes back to the old formula |
 | `MODEL_TEMPERATURE` | O | `1.147` | Fitted (default) |
 | `BETTING_FIELDS_ENABLED` | O | `false` | Launch setting: no fair odds / edge / pick / kelly for any plan (default) |
 | `FEATURES_ENABLED` | O | `false` | Only matters for `MODEL_PATH=dc` (default) |

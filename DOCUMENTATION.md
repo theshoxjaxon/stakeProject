@@ -209,16 +209,17 @@ bookmaker line ──▶ remove_margin() ──▶ fair probs ──▶ edge ─
 ## 4. How a prediction is made
 
 **Which model is served.** `MODEL_PATH` (`src/predictor.py`, used by `main.py` and `/predict`)
-picks it. The default, `elo`, is path (a): Elo ratings → expected goals → independent
-Poisson (`src/predict.py`), rescaled by one fitted temperature (`MODEL_TEMPERATURE`, 1.147).
-`dc` serves the Dixon-Coles engine below, the challenger, which the backtest keeps scoring.
-The walk-forward backtest (`reports/backtest_2026-12-14_serving.md`) could not separate
-the two statistically. The Elo ratings are rebuilt from **all** completed matches (oldest
+picks it. The default, `blend`, is the plain average of the other two (`HOW_IT_CALCULATES.md`
+explains it without code and lists the tests behind it). `elo` is path (a): Elo ratings →
+expected goals → independent Poisson (`src/predict.py`), rescaled by one fitted temperature
+(`MODEL_TEMPERATURE`, 1.147). `dc` is the Dixon-Coles engine below. When Dixon-Coles is not
+fitted or does not know a team, `blend` serves `elo`. The API fits it in the background after
+a start, so `/predict` answers from `elo` for the first seconds. The Elo ratings are rebuilt from **all** completed matches (oldest
 first, ties by id) at the start of every `main.py` run, after every settle cycle and on
 `POST /model/refit`, so they are a pure function of the stored results: rebuilding twice
 gives identical ratings.
 
-### 4.1 Dixon-Coles goal model (`src/poisson_model.py`) — the `dc` challenger
+### 4.1 Dixon-Coles goal model (`src/poisson_model.py`) — the `dc` half
 
 The core is the Dixon-Coles (1997) extension of the independent-Poisson model:
 
@@ -581,7 +582,7 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and max |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
-| `MODEL_PATH` | `elo` | served model: `elo` (Elo → Poisson) or `dc` (Dixon-Coles challenger) |
+| `MODEL_PATH` | `blend` | served model: `blend` (average of both), `elo` (Elo → Poisson) or `dc` (Dixon-Coles) |
 | `MODEL_TEMPERATURE` | `1.147` | elo path: p ∝ p^(1/T); fitted pre-2026-07-01, improved held-out log loss; 1.0 = off |
 | `FEATURES_ENABLED` | `false` | form/H2H/rest/xG/injury multipliers (dc path only; scored worse in the backtest) |
 | `FORM_WINDOW` / `FORM_WEIGHT` / `H2H_WEIGHT` | 10 / 0.08 / 0.06 | feature strengths |

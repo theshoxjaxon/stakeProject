@@ -237,8 +237,8 @@ def run_pipeline() -> None:
     3. Fetch current odds for leagues + in-season tournaments.
     4. Fetch recent scores (only for sports with a pending prediction) and settle
        finished predictions, so the ratings below see the newest results.
-    5. Rebuild Elo ratings from ALL completed matches (deterministic), and, only when
-       MODEL_PATH=dc, fit the Dixon-Coles engine.
+    5. Rebuild Elo ratings from ALL completed matches (deterministic), and, unless
+       MODEL_PATH=elo, fit the Dixon-Coles engine.
     6. Predict every upcoming match with odds (MODEL_PATH picks the model); save
        predictions (never after kickoff); print table.
     """
@@ -288,11 +288,13 @@ def run_pipeline() -> None:
             )  # fmt: skip
 
         goal_engine = GoalEngine()
-        if config.MODEL_PATH == "dc":
+        if config.MODEL_PATH != "elo":
             try:
                 goal_engine.fit_from_matches(session)
             except RuntimeError as exc:
                 logger.warning("%s — continuing with Elo fallback only.", exc)
+            if not goal_engine.teams:
+                logger.warning("Dixon-Coles is not fitted: this run serves Elo only.")
         else:
             logger.info("MODEL_PATH=elo: serving the Elo model; Dixon-Coles is not fitted.")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -80,10 +81,28 @@ DASHBOARD_ORIGINS = config.dashboard_origins()
 # ---------------------------------------------------------------------------
 
 
+def _fit_in_background(app: FastAPI) -> None:
+    # ponytail: fitted once per start, so /predict can trail the daily run until the next
+    # deploy or POST /model/refit. Stored predictions come from the daily run itself.
+    engine = GoalEngine()
+    try:
+        with Session(db_engine) as session:
+            engine.fit_from_matches(session)
+    except Exception:  # noqa: BLE001 — /predict keeps answering from Elo
+        logger.error("Dixon-Coles fit FAILED; /predict serves Elo only.", exc_info=True)
+        return
+    if engine.teams:
+        app.state.goal_engine = engine
+        logger.info(
+            "MODEL_PATH=blend: Dixon-Coles fitted, %d teams.", len(engine.teams)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
-    Fit the Dixon-Coles GoalEngine at startup (only when MODEL_PATH=dc).
+    Fit the Dixon-Coles GoalEngine at startup: before serving when MODEL_PATH=dc, in the
+    background when MODEL_PATH=blend (/predict answers from Elo until it is ready).
 
     Does NOT create/migrate schema — that's alembic's job, run as an
     explicit deploy step (`alembic upgrade head`) before the app starts.
@@ -93,7 +112,13 @@ async def lifespan(app: FastAPI):
     """
     goal_engine = GoalEngine()
 
-    if config.MODEL_PATH != "dc":
+    if config.MODEL_PATH == "blend":
+        app.state.goal_engine = goal_engine
+        threading.Thread(target=_fit_in_background, args=(app,), daemon=True).start()
+        yield
+        return
+
+    if config.MODEL_PATH == "elo":
         # The Elo model reads team_ratings (rebuilt by main.py / the settle cycle);
         # there is nothing to fit, so a fit failure cannot even happen.
         logger.info("MODEL_PATH=elo: serving the Elo model; Dixon-Coles is not fitted.")
@@ -454,7 +479,9 @@ def predict(
     Run the configured model (`MODEL_PATH`) for a single fixture and return probabilities.
 
     **Model behaviour:**
-    - `elo` (default): Elo ratings → expected goals → independent Poisson, optionally
+    - `blend` (default): the average of the two below; `elo` alone for a team that
+      Dixon-Coles does not know.
+    - `elo`: Elo ratings → expected goals → independent Poisson, optionally
       rescaled by `MODEL_TEMPERATURE`.
     - `dc`: the fitted Dixon-Coles engine; teams *not* in it fall back to Elo-derived λ.
       With `FEATURES_ENABLED` and a `kickoff`, form, H2H, rest, xG regression and
@@ -539,11 +566,12 @@ def refit_model(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Cannot rebuild Elo ratings: no completed matches in the database.",
             )
-        return RefitResponse(
-            teams_fitted=rated, message=f"Elo ratings rebuilt for {rated} teams."
-        )
+        if config.MODEL_PATH == "elo":
+            return RefitResponse(
+                teams_fitted=rated, message=f"Elo ratings rebuilt for {rated} teams."
+            )
 
-    # Fit a fresh engine and swap it in only on success, so a failed refit
+    # Fit a fresh Dixon-Coles engine and swap it in only on success, so a failed refit
     # (DB error while saving, a diverging optimiser, ...) leaves the previous
     # engine serving, exactly as a failed startup fit leaves the API up.
     candidate = GoalEngine()

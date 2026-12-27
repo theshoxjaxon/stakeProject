@@ -55,9 +55,9 @@ _TEXT = {
         "en": "⚽ <b>EdgeAI</b>\n\nThree probabilities for every match: home win, draw, away win. Every past call is open to see.\n\nOpen the app:",
     },
     "help": {
-        "uz": "<b>Qanday ishlaydi</b>\n\n1. Ilovani oching va bitta ligani bepul tanlang.\n2. Oʻyinni bosing: ehtimollar va jamoalarning soʻnggi oʻyinlari chiqadi.\n3. Oʻz prognozingizni bering va ochko yigʻing.\n\nPro va Max — “Rejalar” boʻlimida. Toʻlovni qoʻlda tekshiramiz, odatda 10–20 daqiqa.\n\nBu ehtimol, kafolat emas. 18+",
-        "ru": "<b>Как это работает</b>\n\n1. Откройте приложение и выберите одну лигу бесплатно.\n2. Нажмите на матч: там вероятности и форма команд.\n3. Делайте свои прогнозы и набирайте очки.\n\nPro и Max — в разделе тарифов. Платежи проверяем вручную, обычно 10–20 минут.\n\nЭто вероятности, а не гарантии. 18+",
-        "en": "<b>How it works</b>\n\n1. Open the app and choose one league for free.\n2. Tap a match to see its probabilities and team form.\n3. Make your own picks and collect points.\n\nPro and Max are under Plans. Payments are checked by hand, usually within 10–20 minutes.\n\nThese are probabilities, not guarantees. 18+",
+        "uz": "<b>Qanday ishlaydi</b>\n\n1. Ilovani oching. Bepul rejada har 48 soatda 4 ta oʻyin ochiq.\n2. Oʻyinni bosing: ehtimollar va jamoalarning soʻnggi oʻyinlari chiqadi.\n3. Oʻz prognozingizni bering. Yutgan va yutqazganlaringiz “Tarix” boʻlimida.\n\nPro va Max — “Rejalar” boʻlimida. Toʻlovni qoʻlda tekshiramiz, odatda 10–20 daqiqa.\n\nBu ehtimol, kafolat emas. 18+",
+        "ru": "<b>Как это работает</b>\n\n1. Откройте приложение. Бесплатно открыты 4 матча каждые 48 часов.\n2. Нажмите на матч: там вероятности и форма команд.\n3. Делайте свои прогнозы. Верные и неверные собраны в разделе «История».\n\nPro и Max — в разделе тарифов. Платежи проверяем вручную, обычно 10–20 минут.\n\nЭто вероятности, а не гарантии. 18+",
+        "en": "<b>How it works</b>\n\n1. Open the app. The free plan opens 4 matches every 48 hours.\n2. Tap a match to see its probabilities and team form.\n3. Make your own picks. Your wins and losses are under Record.\n\nPro and Max are under Plans. Payments are checked by hand, usually within 10–20 minutes.\n\nThese are probabilities, not guarantees. 18+",
     },
 }
 

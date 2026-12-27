@@ -47,7 +47,11 @@ from src.outcomes import normalize_outcome
 
 # Single source of truth for the model identifier — the legacy /predict
 # endpoint imports this too, rather than hardcoding its own copy.
-MODEL_VERSION = "dixon-coles-v1" if config.MODEL_PATH == "dc" else "elo-poisson-v1"
+MODEL_VERSION = {
+    "blend": "elo-dc-blend-v1",
+    "elo": "elo-poisson-v1",
+    "dc": "dixon-coles-v1",
+}[config.MODEL_PATH]
 
 # `unavailable_reason` values: why a row carries no published pick (null otherwise).
 INVALID_PROBABILITIES = "invalid_probabilities"

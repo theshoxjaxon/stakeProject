@@ -188,12 +188,14 @@ ENTITLEMENTS = {
 }
 
 # Which model produces the served 1X2 probabilities (main.py and /predict):
-#   elo  Elo -> expected goals -> independent Poisson (src/predict.py). Default.
-#   dc   the fitted Dixon-Coles engine (src/poisson_model.py); the challenger.
-MODEL_PATH = os.getenv("MODEL_PATH", "elo").strip().lower()
-if MODEL_PATH not in ("elo", "dc"):
-    raise ValueError(f"MODEL_PATH must be 'elo' or 'dc', got {MODEL_PATH!r}")
-# Temperature for the elo path: p ∝ p^(1/T), renormalised; 1.0 = off. 1.147 was fitted on
+#   blend  the plain average of the two below. Default: it beat both in the walk-forward
+#          test (HOW_IT_CALCULATES.md). Falls back to elo when Dixon-Coles is not fitted.
+#   elo    Elo -> expected goals -> independent Poisson (src/predict.py).
+#   dc     the fitted Dixon-Coles engine (src/poisson_model.py).
+MODEL_PATH = os.getenv("MODEL_PATH", "blend").strip().lower()
+if MODEL_PATH not in ("blend", "elo", "dc"):
+    raise ValueError(f"MODEL_PATH must be 'blend', 'elo' or 'dc', got {MODEL_PATH!r}")
+# Temperature for the elo probabilities (also inside the blend): p ∝ p^(1/T), renormalised; 1.0 = off. 1.147 was fitted on
 # matches before 2026-07-01 and improved log loss on the held-out matches from that date
 # (reports/backtest_2026-12-14_serving.md). Refit with `python -m src.backtest`.
 MODEL_TEMPERATURE = _float("MODEL_TEMPERATURE", "1.147")

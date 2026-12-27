@@ -16,6 +16,7 @@ os.environ["ODDS_API_KEY"] = ""
 os.environ.update(
     {
         "ENVIRONMENT": "development",
+        "MODEL_PATH": "elo",  # no Dixon-Coles fit on every app start; the blend has its own tests
         "TRUSTED_PROXY_HOPS": "1",
         "BETTING_FIELDS_ENABLED": "false",
         "DASHBOARD_ORIGINS": "http://localhost:5173,https://app.example.com",

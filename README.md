@@ -76,7 +76,7 @@ All tunables live in **environment variables** (and optionally a **`.env`** file
 | `EDGE_THRESHOLD` | Minimum edge vs fair implied (e.g. `0.05` = 5%); labels “value” in full output |
 | `SHOW_ONLY_VALUE_BETS` | `true` = compact table with only sides above `EDGE_THRESHOLD` (default `false`) |
 | `KELLY_FRACTION` | Fractional Kelly multiplier (default `0.25`) |
-| `MODEL_PATH` | `elo` (default) or `dc` — which model `main.py` and `/predict` serve |
+| `MODEL_PATH` | `blend` (default, the average of both), `elo` or `dc` — which model `main.py` and `/predict` serve |
 | `FEATURES_ENABLED` | `false` (default) / `true` — apply form/H2H/rest to λ in `GoalEngine` (dc path) |
 | `FORM_WINDOW` | Last *N* games for form |
 | `FORM_WEIGHT`, `H2H_WEIGHT` | Strength of λ nudges |

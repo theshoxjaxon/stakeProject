@@ -1,4 +1,4 @@
-"""MODEL_PATH serving (Elo default, Dixon-Coles challenger) and the deterministic Elo rebuild."""
+"""MODEL_PATH serving (the blend, Elo, Dixon-Coles) and the deterministic Elo rebuild."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -113,10 +114,88 @@ def test_the_dc_path_needs_an_engine(session, monkeypatch) -> None:
         predictor.predict(session, "A", "B")
 
 
-def test_launch_defaults_are_elo_with_features_off() -> None:
-    from src import config
+def test_the_blend_is_the_average_of_both_models(session, monkeypatch) -> None:
+    session.add_all([TeamRating(team_name="A", elo_rating=1600.0),
+                     TeamRating(team_name="B", elo_rating=1500.0)])  # fmt: skip
+    session.commit()
+    elo = predictor.predict(session, "A", "B")
+    monkeypatch.setattr("src.config.MODEL_PATH", "blend")
+    spy = _SpyEngine()
+    spy.teams = ["A", "B"]
 
-    assert (config.MODEL_PATH, config.FEATURES_ENABLED) == ("elo", False)
+    fc = predictor.predict(session, "A", "B", datetime(2026, 1, 1), spy)
+
+    assert (fc.p_home, fc.p_draw, fc.p_away) == pytest.approx(
+        ((elo.p_home + 0.4) / 2, (elo.p_draw + 0.3) / 2, (elo.p_away + 0.3) / 2)
+    )
+    assert fc.p_home + fc.p_draw + fc.p_away == pytest.approx(1.0)
+    assert fc.matrix.sum() == pytest.approx(1.0)
+    assert spy.calls == [False]  # never with the form multipliers
+
+
+@pytest.mark.parametrize("teams", [None, [], ["A"]])
+def test_the_blend_serves_elo_when_dixon_coles_cannot_answer(
+    session, monkeypatch, teams
+) -> None:
+    elo = predictor.predict(session, "A", "B")
+    monkeypatch.setattr("src.config.MODEL_PATH", "blend")
+    engine = None if teams is None else GoalEngine()
+    if engine:
+        engine.teams = teams
+
+    fc = predictor.predict(session, "A", "B", None, engine)
+
+    assert (fc.p_home, fc.p_draw, fc.p_away) == (elo.p_home, elo.p_draw, elo.p_away)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_background_fit_swaps_the_engine_in_only_when_it_worked(
+    monkeypatch, fails
+) -> None:
+    import src.api as api
+
+    def fit(self, session):
+        if fails:
+            raise RuntimeError("no data")
+        self.teams = ["A"]
+
+    monkeypatch.setattr(GoalEngine, "fit_from_matches", fit)
+    app = SimpleNamespace(state=SimpleNamespace(goal_engine="unfitted"))
+    api._fit_in_background(app)
+
+    assert (app.state.goal_engine == "unfitted") is fails
+
+
+def test_refit_on_the_blend_updates_both_halves(
+    client, auth_headers, monkeypatch
+) -> None:
+    from src.api import app
+
+    monkeypatch.setattr("src.config.MODEL_PATH", "blend")
+    monkeypatch.setattr(app.state, "goal_engine", None, raising=False)
+    monkeypatch.setattr(
+        GoalEngine, "fit_from_matches", lambda self, s: setattr(self, "teams", ["A"])
+    )
+    with client.test_sessionmaker() as s:
+        s.add_all([_match(*m) for m in MATCHES])
+        s.commit()
+
+    resp = client.post("/model/refit", headers=auth_headers("operator"))
+
+    assert resp.status_code == 200 and app.state.goal_engine.teams == ["A"]
+    with client.test_sessionmaker() as s:
+        assert len(_ratings(s)) == 4
+
+
+def test_launch_defaults_are_the_blend_with_features_off() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-c",
+         "import dotenv; dotenv.load_dotenv = lambda *a, **k: None\n"
+         "from src import config; print(config.MODEL_PATH, config.FEATURES_ENABLED)"],
+        cwd=ROOT, capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+    )  # fmt: skip
+    assert proc.stdout.split() == ["blend", "False"], proc.stderr
 
 
 def test_an_unknown_model_path_stops_the_app_at_import() -> None:

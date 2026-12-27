@@ -10,6 +10,7 @@ Models, all scored on the same matches:
   elo_poisson          src/predict.py: Elo -> xG -> independent Poisson
   dixon_coles          src/poisson_model.py GoalEngine, as fitted
   dixon_coles_features the same with the form/H2H/rest multipliers main.py also applies
+  blend                the average of elo_poisson (with MODEL_TEMPERATURE) and dixon_coles: served
   base_rates           H/D/A frequencies in the training data
   market               de-margined average closing odds. A BENCHMARK only, never an input.
 
@@ -37,12 +38,13 @@ from sqlalchemy.pool import StaticPool
 from src import football_data as fd
 from src import scoring
 from src.calibration import apply_temperature, fit_temperature
-from src.config import MIN_TEAM_MATCHES
+from src.config import MIN_TEAM_MATCHES, MODEL_TEMPERATURE
 from src.outcomes import outcome_from_scores
 
-MODELS = ("elo_poisson", "dixon_coles", "dixon_coles_features", "base_rates", "market")
-FITTED_MODELS = ("elo_poisson", "dixon_coles", "dixon_coles_features")
+FITTED_MODELS = ("elo_poisson", "dixon_coles", "dixon_coles_features", "blend")
+MODELS = (*FITTED_MODELS, "base_rates", "market")
 LABEL = {
+    "blend": "(a+b) average of (a) with its temperature and (b): served",
     "elo_poisson": "(a) Elo → xG → Poisson (predict.py)",
     "dixon_coles": "(b) Dixon-Coles, fitted (poisson_model.py)",
     "dixon_coles_features": "(b+) Dixon-Coles + form/H2H/rest, as main.py runs it",
@@ -50,6 +52,7 @@ LABEL = {
     "market": "(d) market, de-margined closing odds",
 }
 SHORT = {
+    "blend": "the blend (a+b)",
     "elo_poisson": "the Elo→Poisson path (a)",
     "dixon_coles": "plain Dixon-Coles (b)",
     "dixon_coles_features": "Dixon-Coles with features (b+)",
@@ -122,6 +125,12 @@ def market_probs(odds) -> tuple[float, float, float] | None:
     inv = [1.0 / o for o in odds]
     total = sum(inv)
     return tuple(i / total for i in inv)
+
+
+def blend(elo, dixon_coles) -> tuple[float, float, float]:
+    """The served forecast (src/predictor.py, MODEL_PATH=blend) from its two halves."""
+    scaled = apply_temperature(elo, MODEL_TEMPERATURE)
+    return tuple(float(a + b) / 2 for a, b in zip(scaled, dixon_coles))
 
 
 # --- one window -------------------------------------------------------------------
@@ -225,6 +234,7 @@ def run_window(args) -> dict:
                     "elo_poisson": tuple(float(x) for x in e),
                     "dixon_coles": tuple(float(x) for x in plain),
                     "dixon_coles_features": tuple(float(x) for x in feat),
+                    "blend": blend(e, plain),
                     "base_rates": tuple(float(x) for x in base),
                     "market": market_probs(g.odds),
                 }
@@ -282,7 +292,7 @@ def walk_forward(games, eval_from, eval_to=None, *, refit="weekly", min_matches=
 
 
 def _arrays(rows, model):
-    keep = [r for r in rows if r[model] is not None]
+    keep = [r for r in rows if r.get(model) is not None]
     return np.array([r[model] for r in keep]), np.array([r["outcome"] for r in keep])
 
 
@@ -347,12 +357,12 @@ def verdict(rows, summary, extra: str = "") -> str:
     d, lo, hi = ci(best, "market")
     text = "; ".join(parts) + ". "
     text += (
-        f"The best of the three is {SHORT[best]} at RPS {summary[best]['rps']:.4f}; the market scores "
+        f"The best of them is {SHORT[best]} at RPS {summary[best]['rps']:.4f}; the market scores "
         f"{summary['market']['rps']:.4f}, so it trails the market by {d:.4f} RPS (95% interval {lo:.4f} to {hi:.4f}). "
     )
     others = [m for m in FITTED_MODELS if m != best]
     ties = [SHORT[m] for m in others if ci(best, m)[1] <= 0 <= ci(best, m)[2]]
-    text += "The API serves path (a) by default (MODEL_PATH=elo, FEATURES_ENABLED=false); Dixon-Coles stays as the challenger. "
+    text += "The API serves the blend (a+b) by default (MODEL_PATH=blend). "
     text += f"On this evidence the best path is {SHORT[best]}" + (
         f", although it is not statistically separable from {', '.join(ties)}."
         if ties
@@ -374,7 +384,9 @@ def read_predictions_csv(path) -> list[dict]:
                 "excluded": r["excluded"] == "True",
             }  # fmt: skip
             for m in MODELS:
-                vals = [r[f"{m}_{s}"] for s in "HDA"]
+                vals = [
+                    r.get(f"{m}_{s}", "") for s in "HDA"
+                ]  # older files have no blend
                 row[m] = None if vals[0] == "" else tuple(float(v) for v in vals)
             rows.append(row)
     return rows
@@ -456,7 +468,11 @@ def calibration_section(kept, split: datetime):
     rows_out = [("(a) Elo → Poisson, T = 1", before)]
     if improved:
         rows_out.append((f"**(a) + T = {temperature:.3f} (serving)**", after))
-    rows_out += [(LABEL[m], held_models[m]) for m in MODELS if m != "elo_poisson"]
+    rows_out += [
+        (LABEL[m], held_models[m])
+        for m in MODELS
+        if m != "elo_poisson" and held_models[m]["n"]
+    ]
     for name, s in rows_out:
         out.append(
             f"| {name} | {s['n']} | {s['rps']:.4f} | {s['log_loss']:.4f} | {s['brier']:.4f} | {s['accuracy']:.1%} |"
@@ -494,7 +510,7 @@ def render_report(
         f"{len(kept)}; every model and baseline is scored on exactly those matches.",
         f"- The form/H2H/rest multipliers changed the Dixon-Coles forecast in "
         f"{np.mean([r['dixon_coles'] != r['dixon_coles_features'] for r in kept]):.0%} of matches (0% would mean they silently did nothing).",
-        "- Which path the API serves: `MODEL_PATH` (default `elo`, path (a)) in `main.py` and `/predict`; `dc` serves the fitted "
+        "- Which path the API serves: `MODEL_PATH` (default `blend`, (a+b)) in `main.py` and `/predict`; `elo` serves (a), `dc` the fitted "
         "Dixon-Coles engine; `FEATURES_ENABLED` (default false) switches the multipliers of (b+). `MODEL_TEMPERATURE` rescales (a).",
         "- The market is a benchmark only; it is never an input to any model.",
         "",
