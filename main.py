@@ -8,9 +8,10 @@ Prediction row per match → print the value table.
 
 from __future__ import annotations
 
+import csv
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 from sqlalchemy import select
@@ -35,6 +36,7 @@ from src.numeric import py_float
 from src.poisson_model import GoalEngine
 from src.team_history import completed_match_counts, drifting_teams, summary_line
 from src.settle_cycle import run_settle_cycle
+from src.shots_model import ShotsModel, fit_from_files
 from src.tournaments import sport_title
 from src.value_detector import ValueQuant
 
@@ -73,17 +75,35 @@ def _db_is_empty() -> bool:
 def _get_latest_odds(
     session: Session, match_id: str
 ) -> tuple[float, float, float] | None:
-    """Return latest (h_odds, d_odds, a_odds) for a match, or None."""
-    stmt = (
-        select(Odds.h_odds, Odds.d_odds, Odds.a_odds)
-        .where(Odds.match_id == match_id)
-        .order_by(Odds.timestamp.desc())
-        .limit(1)
-    )
-    row = session.execute(stmt).first()
-    if row is None:
+    """Average (h_odds, d_odds, a_odds) over the bookmakers of the last sync, or None."""
+    rows = session.execute(
+        select(Odds.h_odds, Odds.d_odds, Odds.a_odds, Odds.timestamp).where(
+            Odds.match_id == match_id,
+            Odds.h_odds > 1, Odds.d_odds > 1, Odds.a_odds > 1,
+        )
+    ).all()  # fmt: skip
+    if not rows:
         return None
-    return float(row.h_odds), float(row.d_odds), float(row.a_odds)
+    # A bookmaker that stopped quoting keeps its old row: leave it out.
+    newest = max(r.timestamp for r in rows)
+    fresh = [r[:3] for r in rows if newest - r.timestamp < timedelta(hours=1)]
+    return tuple(sum(side) / len(fresh) for side in zip(*fresh))
+
+
+def _load_shots_model() -> ShotsModel | None:
+    """The shots half of the blend, or None: the other models then answer without it."""
+    if config.MODEL_PATH != "blend":
+        return None
+    try:
+        model = fit_from_files()
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
+        logger.warning("Shots model unavailable (%s): this run goes without it.", exc)
+        return None
+    if not model.played:
+        logger.warning("Shots model has no match files: this run goes without it.")
+        return None
+    logger.info("Shots model: %d teams.", len(model.played))
+    return model
 
 
 def _sync_xg_if_enabled() -> None:
@@ -303,6 +323,7 @@ def run_pipeline() -> None:
             logger.info("No upcoming matches found.")
             return
 
+        shots_model = _load_shots_model()
         quant = ValueQuant()
         skipped_no_odds = 0
         skipped_unusable = 0
@@ -341,9 +362,6 @@ def run_pipeline() -> None:
                 skipped_no_odds += 1
                 continue
             h_odds, d_odds, a_odds = odds_row
-            if h_odds <= 0 or d_odds <= 0 or a_odds <= 0:
-                skipped_no_odds += 1
-                continue
 
             thin = [t for t in (m.home_team, m.away_team) if history[t] < config.MIN_TEAM_MATCHES]
             if thin:  # too little history to publish a forecast: none is stored or kept
@@ -352,9 +370,12 @@ def run_pipeline() -> None:
                     hidden.setdefault(team, []).append(f"{m.home_team} v {m.away_team}")
                 continue
 
+            fair_odds = quant.remove_margin([h_odds, d_odds, a_odds])
             forecast = predictor.predict(
-                session, m.home_team, m.away_team, m.date, goal_engine
-            )
+                session, m.home_team, m.away_team, m.date, goal_engine,
+                shots=shots_model and shots_model.predict(m.home_team, m.away_team, m.date.date()),
+                market=tuple(1 / o for o in fair_odds),
+            )  # fmt: skip
             matrix, p_h, p_d, p_a = (
                 forecast.matrix, forecast.p_home, forecast.p_draw, forecast.p_away
             )  # fmt: skip
@@ -374,7 +395,6 @@ def run_pipeline() -> None:
                 )
                 continue
             market = {"H": h_odds, "D": d_odds, "A": a_odds}
-            fair_odds = quant.remove_margin([h_odds, d_odds, a_odds])
             fair_probs: dict[str, float | None] = {}
             edges: dict[str, float | None] = {}
             for side, fair in zip(_SIDES, fair_odds):

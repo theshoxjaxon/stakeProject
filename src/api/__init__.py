@@ -480,7 +480,8 @@ def predict(
 
     **Model behaviour:**
     - `blend` (default): the average of the two below; `elo` alone for a team that
-      Dixon-Coles does not know.
+      Dixon-Coles does not know. The stored daily predictions also use shots and
+      bookmaker odds, so their numbers differ from this endpoint's.
     - `elo`: Elo ratings → expected goals → independent Poisson, optionally
       rescaled by `MODEL_TEMPERATURE`.
     - `dc`: the fitted Dixon-Coles engine; teams *not* in it fall back to Elo-derived λ.
@@ -525,7 +526,10 @@ def predict(
         fair_odds_draw=_fair_odds(p_draw),
         fair_odds_away=_fair_odds(p_away),
         score_matrix=matrix.tolist(),
-        model_version=MODEL_VERSION,
+        # the fixture-less forecast: no shots, no odds
+        model_version=(
+            "elo-dc-blend-v1" if config.MODEL_PATH == "blend" else MODEL_VERSION
+        ),
         features_applied=features_applied,
     )
 

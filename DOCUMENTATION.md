@@ -127,7 +127,7 @@ Odds API any more; the cycle logs how many, rather than skipping them silently.
 predicts that week and scores it with RPS, log loss and Brier (`src/scoring.py`) against four things on the
 same matches: the Elo→Poisson path (`predict.py`), the fitted Dixon-Coles engine (plain and with the
 form/H2H/rest multipliers, which is what `main.py` stores and the API serves), the training base rates, and
-the de-margined market closing odds (a benchmark, never an input). It reads the football-data CSV cache, uses
+the de-margined market closing odds (a benchmark; the shots model and the odds mix are not scored here). It reads the football-data CSV cache, uses
 an in-memory SQLite database per window and never touches the real database. The report
 (`reports/backtest_<date>.md`) also gives per-league tables, calibration, paired bootstrap intervals and how
 many matches `MIN_TEAM_MATCHES` excluded. `--maxiter N` raises SLSQP's iteration cap for a diagnostic run.
@@ -209,8 +209,10 @@ bookmaker line ──▶ remove_margin() ──▶ fair probs ──▶ edge ─
 ## 4. How a prediction is made
 
 **Which model is served.** `MODEL_PATH` (`src/predictor.py`, used by `main.py` and `/predict`)
-picks it. The default, `blend`, is the plain average of the other two (`HOW_IT_CALCULATES.md`
-explains it without code and lists the tests behind it). `elo` is path (a): Elo ratings →
+picks it. The default, `blend`, averages the other two; `main.py` then averages that with the shots
+model (`src/shots_model.py`, from the football-data files the daily job downloads) and gives the
+bookmakers' pre-match odds `ODDS_WEIGHT` (0.75) of the result. `/predict` uses neither shots nor odds.
+`HOW_IT_CALCULATES.md` explains it without code and lists the tests behind it. `elo` is path (a): Elo ratings →
 expected goals → independent Poisson (`src/predict.py`), rescaled by one fitted temperature
 (`MODEL_TEMPERATURE`, 1.147). `dc` is the Dixon-Coles engine below. When Dixon-Coles is not
 fitted or does not know a team, `blend` serves `elo`. The API fits it in the background after
@@ -582,7 +584,8 @@ All settings live in `.env` (see `.env.example`). Key groups:
 | `BETTING_FIELDS_ENABLED` | `false` | serve fair odds / edge % / recommended selection / kelly % to pro and max |
 | `KELLY_FRACTION` | `0.25` | fraction of full Kelly |
 | `SHOW_ONLY_VALUE_BETS` | `false` | compact value-only console view |
-| `MODEL_PATH` | `blend` | served model: `blend` (average of both), `elo` (Elo → Poisson) or `dc` (Dixon-Coles) |
+| `MODEL_PATH` | `blend` | served model: `blend` (both, plus shots and odds in the daily job), `elo` (Elo → Poisson) or `dc` (Dixon-Coles) |
+| `ODDS_WEIGHT` | `0.75` | share of bookmaker odds in the stored `blend` predictions; `0` = our own models only |
 | `MODEL_TEMPERATURE` | `1.147` | elo path: p ∝ p^(1/T); fitted pre-2026-07-01, improved held-out log loss; 1.0 = off |
 | `FEATURES_ENABLED` | `false` | form/H2H/rest/xG/injury multipliers (dc path only; scored worse in the backtest) |
 | `FORM_WINDOW` / `FORM_WEIGHT` / `H2H_WEIGHT` | 10 / 0.08 / 0.06 | feature strengths |
@@ -685,7 +688,7 @@ match from two years ago counts as much as last week's. Add the ξ weight to
 the log-likelihood (~5 lines) and tune ξ on the backtest (typical ξ ≈
 0.0018–0.0065/day). Teams change; the model should forget.
 
-### 12.4 Blend with the market instead of fighting it *(the professional trick)*
+### 12.4 Blend with the market instead of fighting it *(done: `ODDS_WEIGHT`)*
 
 The closing line is the strongest publicly available predictor. Shrink model
 probabilities toward the de-margined market: `p = α·p_model + (1−α)·p_market`

@@ -188,13 +188,20 @@ ENTITLEMENTS = {
 }
 
 # Which model produces the served 1X2 probabilities (main.py and /predict):
-#   blend  the plain average of the two below. Default: it beat both in the walk-forward
-#          test (HOW_IT_CALCULATES.md). Falls back to elo when Dixon-Coles is not fitted.
+#   blend  the average of the two below; main.py adds the shots model and the bookmakers'
+#          odds (ODDS_WEIGHT). Default: it won on unseen matches (HOW_IT_CALCULATES.md).
+#          Falls back to elo when Dixon-Coles is not fitted.
 #   elo    Elo -> expected goals -> independent Poisson (src/predict.py).
 #   dc     the fitted Dixon-Coles engine (src/poisson_model.py).
 MODEL_PATH = os.getenv("MODEL_PATH", "blend").strip().lower()
 if MODEL_PATH not in ("blend", "elo", "dc"):
     raise ValueError(f"MODEL_PATH must be 'blend', 'elo' or 'dc', got {MODEL_PATH!r}")
+# Share of the bookmakers' pre-match odds (margin removed) in the stored blend forecasts; the
+# rest is our own models. On 2020/21-2024/25 more odds was always better and 0.75 got nearly
+# all of the gain (HOW_IT_CALCULATES.md). 0 = our own models only.
+ODDS_WEIGHT = _float("ODDS_WEIGHT", "0.75")
+if not 0 <= ODDS_WEIGHT <= 1:
+    raise ValueError("ODDS_WEIGHT must be between 0 and 1")
 # Temperature for the elo probabilities (also inside the blend): p ∝ p^(1/T), renormalised; 1.0 = off. 1.147 was fitted on
 # matches before 2026-07-01 and improved log loss on the held-out matches from that date
 # (reports/backtest_2026-12-14_serving.md). Refit with `python -m src.backtest`.

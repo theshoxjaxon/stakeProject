@@ -12,7 +12,7 @@ Models, all scored on the same matches:
   dixon_coles_features the same with the form/H2H/rest multipliers main.py also applies
   blend                the average of elo_poisson (with MODEL_TEMPERATURE) and dixon_coles: served
   base_rates           H/D/A frequencies in the training data
-  market               de-margined average closing odds. A BENCHMARK only, never an input.
+  market               de-margined average closing odds. A BENCHMARK only, not an input here.
 
 Data comes from the football-data.co.uk CSV cache (src/football_data.py) and an
 in-memory SQLite database per window: the real database is not touched.
@@ -362,7 +362,7 @@ def verdict(rows, summary, extra: str = "") -> str:
     )
     others = [m for m in FITTED_MODELS if m != best]
     ties = [SHORT[m] for m in others if ci(best, m)[1] <= 0 <= ci(best, m)[2]]
-    text += "The API serves the blend (a+b) by default (MODEL_PATH=blend). "
+    text += "By default (MODEL_PATH=blend) the daily job stores the blend (a+b) mixed with shots and pre-match odds, which this backtest does not score (HOW_IT_CALCULATES.md). "
     text += f"On this evidence the best path is {SHORT[best]}" + (
         f", although it is not statistically separable from {', '.join(ties)}."
         if ties
@@ -512,7 +512,7 @@ def render_report(
         f"{np.mean([r['dixon_coles'] != r['dixon_coles_features'] for r in kept]):.0%} of matches (0% would mean they silently did nothing).",
         "- Which path the API serves: `MODEL_PATH` (default `blend`, (a+b)) in `main.py` and `/predict`; `elo` serves (a), `dc` the fitted "
         "Dixon-Coles engine; `FEATURES_ENABLED` (default false) switches the multipliers of (b+). `MODEL_TEMPERATURE` rescales (a).",
-        "- The market is a benchmark only; it is never an input to any model.",
+        "- The market here is the closing odds, a benchmark only: no model in this report uses it.",
         "",
         "## Verdict",
         "",

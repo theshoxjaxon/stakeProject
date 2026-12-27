@@ -48,7 +48,7 @@ from src.outcomes import normalize_outcome
 # Single source of truth for the model identifier — the legacy /predict
 # endpoint imports this too, rather than hardcoding its own copy.
 MODEL_VERSION = {
-    "blend": "elo-dc-blend-v1",
+    "blend": "elo-dc-shots-odds-v2",
     "elo": "elo-poisson-v1",
     "dc": "dixon-coles-v1",
 }[config.MODEL_PATH]
