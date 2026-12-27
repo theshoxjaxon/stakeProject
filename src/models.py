@@ -193,6 +193,21 @@ class Prediction(Base):
     )
 
 
+class ChannelPost(Base):
+    """What the Telegram channel has already shown (src/channel.py). A table of its own:
+    writing to a prediction would move its updated_at, the proof of when it was made."""
+
+    __tablename__ = "channel_posts"
+
+    prediction_id: Mapped[int] = mapped_column(
+        ForeignKey("predictions.id", ondelete="CASCADE"), primary_key=True
+    )
+    kind: Mapped[str] = mapped_column(String(10), primary_key=True)  # result | fixture
+    posted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Bet(Base):
     """Store actual bets placed (for tracking profit/loss)."""
     

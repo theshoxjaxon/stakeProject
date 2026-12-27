@@ -3,6 +3,7 @@
     src.football_data load     completed matches from football-data.co.uk (idempotent; no credits)
     main.py                    odds sync, Elo rebuild, predictions (it settles too)
     python -m src.settle_cycle fetch scores, settle (its own step so a failed score fetch is visible)
+    python -m src.channel      results and new fixtures to the Telegram channel (skipped if unset)
     scripts/backup_db.py       pg_dump -> S3-compatible storage (skipped with a warning if unset)
 
 A failed step does not stop the next one (the backup is the safety net, so it must run
@@ -23,6 +24,7 @@ STEPS: list[tuple[str, list[str]]] = [
     ("history", [sys.executable, "-m", "src.football_data", "load", "--refresh"]),
     ("pipeline", [sys.executable, "main.py"]),
     ("settle", [sys.executable, "-m", "src.settle_cycle"]),
+    ("channel", [sys.executable, "-m", "src.channel"]),
     ("backup", [sys.executable, "scripts/backup_db.py"]),
 ]
 

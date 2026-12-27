@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src import config
+from src import channel, config
 from src.api.deps import (
     Principal,
     client_ip,
@@ -183,6 +183,18 @@ def login(
     return pair
 
 
+def has_telegram_account(db: Session, telegram_id: int) -> bool:
+    return (
+        db.execute(
+            select(Identity.id).where(
+                Identity.provider == "telegram",
+                Identity.provider_subject == str(telegram_id),
+            )
+        ).first()
+        is not None
+    )
+
+
 def _telegram_user_and_org(
     db: Session, tg: TelegramUser
 ) -> tuple[User, Organization] | None:
@@ -233,6 +245,10 @@ def telegram_login(
         config.LOGIN_RATE_LIMIT, config.LOGIN_RATE_WINDOW_SECONDS,
     )  # fmt: skip
 
+    if not has_telegram_account(db, tg.id) and (url := channel.must_join(tg.id)):
+        raise HTTPException(
+            status_code=403, detail={"error": "subscribe_first", "url": url}
+        )
     return sign_in_telegram(db, tg)
 
 

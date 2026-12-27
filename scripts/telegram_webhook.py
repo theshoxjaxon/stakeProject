@@ -20,6 +20,6 @@ if __name__ == "__main__":
         sys.exit(f"This bot already has another webhook: {current}")
     call(
         "setWebhook", url=url, secret_token=webhook_secret(),
-        allowed_updates=["message", "callback_query"],
+        allowed_updates=["message", "callback_query", "pre_checkout_query"],
     )  # fmt: skip
     print(f"@{call('getMe')['username']} -> {url}")

@@ -109,6 +109,7 @@ MATRIX = [
     *_rows("GET", "/v1/billing/subscription", _authed(200)),
     # transfers: signed-in users; closed (503) until configured. The webhook takes only
     # Telegram's own secret header, so every credential of ours is refused.
+    *_rows("POST", "/v1/billing/stars", _user(503), json={"price_id": 1}),
     *_rows("GET", "/v1/billing/checkout", _user(200)),
     *_rows(
         "POST", "/v1/billing/orders", _user(503),

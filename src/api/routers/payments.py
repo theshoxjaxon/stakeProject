@@ -3,6 +3,7 @@
 1. GET  /v1/billing/checkout   where to pay, and the caller's latest order
 2. POST /v1/billing/orders     "I have paid": a pending order; the bot messages the admin
 3. POST /v1/telegram/webhook   the admin taps Approve or Reject under that message
+                               (Telegram Stars updates arrive here too: stars.py)
 
 Nothing here proves a payment: the admin checks the bank app before approving. An order
 is decided once, under a row lock, so a double tap or a redelivered update cannot grant
@@ -23,8 +24,10 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src import activity, config
+from src import activity, channel, config
 from src.api import health
+from src.api.routers import stars
+from src.api.routers.auth import has_telegram_account
 from src.api.deps import Viewer, get_db, get_redis, rate_limit, require_viewer
 from src.api.serializers import _as_utc
 from src.billing.catalog import format_amount
@@ -49,15 +52,42 @@ _TEXT = {
         "ru": "❌ Платёж {amount} не найден. Если вы платили, отправьте заявку ещё раз.",
         "en": "❌ Your {amount} payment was not found. If you did pay, send it again in the app.",
     },
+    "closed": {
+        "uz": "Bu hisob endi amal qilmaydi. Ilovada qaytadan oching.",
+        "ru": "Этот счёт больше не действует. Откройте новый в приложении.",
+        "en": "This invoice is no longer valid. Open a new one in the app.",
+    },
+    "paysupport": {
+        "uz": "Toʻlov boʻyicha savol bormi? Bitta xabarda yozing: /paysupport va savolingiz. Xabar egasiga boradi. Xato toʻlov uchun Stars qaytariladi.",
+        "ru": "Вопрос по оплате? Напишите одним сообщением: /paysupport и ваш вопрос. Его получит владелец. За ошибочный платёж вернём Stars.",
+        "en": "A question about a payment? Write it in one message: /paysupport and your question. The owner receives it. Stars paid by mistake are returned.",
+    },
+    "terms": {
+        "uz": "EdgeAI futbol oʻyinlari uchun statistik ehtimollarni koʻrsatadi. Bu kafolat ham, garov maslahati ham emas. 18+. Pro va Max toʻlangan muddatga ochiladi va oʻzi uzaymaydi. Toʻlov savollari: /paysupport",
+        "ru": "EdgeAI показывает статистические вероятности футбольных матчей. Это не гарантия и не совет для ставок. 18+. Pro и Max открываются на оплаченный срок и не продлеваются сами. Вопросы по оплате: /paysupport",
+        "en": "EdgeAI shows statistical probabilities for football matches. They are not a guarantee and not betting advice. 18+. Pro and Max open for the time you paid for and do not renew by themselves. Payment questions: /paysupport",
+    },
+    "join": {
+        "uz": "👋 <b>EdgeAI</b> ga xush kelibsiz!\n\nBotdan foydalanish uchun avval kanalimizga obuna boʻling. U yerda har kuni natijalar chiqadi: toʻgʻrisi ham, xatosi ham.",
+        "ru": "👋 Добро пожаловать в <b>EdgeAI</b>!\n\nЧтобы пользоваться ботом, сначала подпишитесь на наш канал. Там каждый день выходят результаты: и верные, и ошибочные.",
+        "en": "👋 Welcome to <b>EdgeAI</b>!\n\nTo use the bot, first subscribe to our channel. It posts the results every day, right and wrong.",
+    },
+    "join_button": {"uz": "📢 Obuna boʻlish", "ru": "📢 Подписаться", "en": "📢 Subscribe"},
+    "joined_button": {"uz": "✅ Obuna boʻldim", "ru": "✅ Я подписался", "en": "✅ I subscribed"},
+    "not_joined": {
+        "uz": "Siz hali kanalga obuna boʻlmagansiz.",
+        "ru": "Вы ещё не подписаны на канал.",
+        "en": "You have not subscribed to the channel yet.",
+    },
     "start": {
         "uz": "⚽ <b>EdgeAI</b>\n\nHar bir oʻyin uchun uchta ehtimol: mezbon gʻalabasi, durang, mehmon gʻalabasi. Oʻtgan prognozlarning hammasi ochiq.\n\nIlovani oching:",
         "ru": "⚽ <b>EdgeAI</b>\n\nТри вероятности на каждый матч: победа хозяев, ничья, победа гостей. Все прошлые прогнозы открыты.\n\nОткройте приложение:",
         "en": "⚽ <b>EdgeAI</b>\n\nThree probabilities for every match: home win, draw, away win. Every past call is open to see.\n\nOpen the app:",
     },
     "help": {
-        "uz": "<b>Qanday ishlaydi</b>\n\n1. Ilovani oching. Bepul rejada har 48 soatda 4 ta oʻyin ochiq.\n2. Oʻyinni bosing: ehtimollar va jamoalarning soʻnggi oʻyinlari chiqadi.\n3. Oʻz prognozingizni bering. Yutgan va yutqazganlaringiz “Tarix” boʻlimida.\n\nPro va Max — “Rejalar” boʻlimida. Toʻlovni qoʻlda tekshiramiz, odatda 10–20 daqiqa.\n\nBu ehtimol, kafolat emas. 18+",
-        "ru": "<b>Как это работает</b>\n\n1. Откройте приложение. Бесплатно открыты 4 матча каждые 48 часов.\n2. Нажмите на матч: там вероятности и форма команд.\n3. Делайте свои прогнозы. Верные и неверные собраны в разделе «История».\n\nPro и Max — в разделе тарифов. Платежи проверяем вручную, обычно 10–20 минут.\n\nЭто вероятности, а не гарантии. 18+",
-        "en": "<b>How it works</b>\n\n1. Open the app. The free plan opens 4 matches every 48 hours.\n2. Tap a match to see its probabilities and team form.\n3. Make your own picks. Your wins and losses are under Record.\n\nPro and Max are under Plans. Payments are checked by hand, usually within 10–20 minutes.\n\nThese are probabilities, not guarantees. 18+",
+        "uz": "<b>Qanday ishlaydi</b>\n\n1. Ilovani oching. Bepul rejada har 48 soatda 4 ta oʻyin ochiq.\n2. Oʻyinni bosing: ehtimollar va jamoalarning soʻnggi oʻyinlari chiqadi.\n3. Oʻz prognozingizni bering. Yutgan va yutqazganlaringiz “Tarix” boʻlimida.\n\nPro va Max — “Rejalar” boʻlimida. Toʻlov Telegram Stars bilan, savollar: /paysupport\n\nBu ehtimol, kafolat emas. 18+",
+        "ru": "<b>Как это работает</b>\n\n1. Откройте приложение. Бесплатно открыты 4 матча каждые 48 часов.\n2. Нажмите на матч: там вероятности и форма команд.\n3. Делайте свои прогнозы. Верные и неверные собраны в разделе «История».\n\nPro и Max — в разделе тарифов. Оплата в Telegram Stars, вопросы: /paysupport\n\nЭто вероятности, а не гарантии. 18+",
+        "en": "<b>How it works</b>\n\n1. Open the app. The free plan opens 4 matches every 48 hours.\n2. Tap a match to see its probabilities and team form.\n3. Make your own picks. Your wins and losses are under Record.\n\nPro and Max are under Plans. You pay with Telegram Stars; questions: /paysupport\n\nThese are probabilities, not guarantees. 18+",
     },
 }
 
@@ -224,7 +254,11 @@ def webhook(
         x_telegram_bot_api_secret_token.encode(), telegram_bot.webhook_secret().encode()
     ):
         raise HTTPException(status_code=403, detail={"error": "forbidden"})
-    if query := update.get("callback_query"):
+    if query := update.get("pre_checkout_query"):
+        ok = stars.may_pay(query, db)
+        no = {} if ok else {"error_message": _text("closed", query["from"].get("language_code"))}
+        _tell(redis_client, "answerPreCheckoutQuery", pre_checkout_query_id=query["id"], ok=ok, **no)
+    elif query := update.get("callback_query"):
         _on_button(query, db, redis_client)
     elif message := update.get("message"):
         _on_message(message, db, redis_client)
@@ -235,11 +269,38 @@ def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> No
     chat, sender = message.get("chat", {}), message.get("from", {})
     if chat.get("type") != "private":
         return
-    command = (message.get("text") or "").split(maxsplit=1)[:1]
+    lang = sender.get("language_code")
+    if event := message.get("successful_payment"):
+        if done := stars.paid(event, sender["id"], db, redis_client):
+            plan, until, charge = done
+            text = _text("approved", lang, plan=plan.capitalize(), until=until.strftime("%d.%m.%Y"))
+            _tell(redis_client, "sendMessage", chat_id=chat["id"], text=text)
+            _tell(
+                redis_client, "sendMessage", chat_id=config.ADMIN_TELEGRAM_ID,
+                text=f"⭐ {event['total_amount']} · {plan.capitalize()} · user {sender['id']}\n"
+                f"To refund: /refund {charge}",
+            )  # fmt: skip
+        return
+    words = (message.get("text") or "").split()
+    command = words[:1]
     if command == ["/id"]:  # how the owner finds the value for ADMIN_TELEGRAM_ID
         _tell(
             redis_client, "sendMessage", chat_id=chat["id"], text=str(sender.get("id"))
         )
+    elif command in (["/paysupport"], ["/terms"]):
+        _tell(
+            redis_client, "sendMessage", chat_id=chat["id"], text=_text(command[0][1:], lang)
+        )  # fmt: skip
+        if command == ["/paysupport"] and len(words) > 1:
+            _tell(
+                redis_client, "sendMessage", chat_id=config.ADMIN_TELEGRAM_ID,
+                text=f"Payment question from user {sender.get('id')}:\n{message['text'][:1000]}",
+            )  # fmt: skip
+    elif command == ["/stars"] and is_owner(sender.get("id")):
+        _tell(redis_client, "sendMessage", chat_id=chat["id"], text=stars.report(db))
+    elif command == ["/refund"] and is_owner(sender.get("id")) and len(words) == 2:
+        answer = stars.refund(words[1], db, redis_client)
+        _tell(redis_client, "sendMessage", chat_id=chat["id"], text=answer)
     elif not config.MINI_APP_URL:
         return
     elif command == ["/admin"] and is_owner(sender.get("id")):
@@ -252,12 +313,27 @@ def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> No
     else:  # anything else, /admin from a stranger included, gets the ordinary welcome
         if command == ["/start"]:
             activity.record(db, "bot", "start", f"tg:{sender.get('id')}")
-        button = {"text": "⚽ EdgeAI", "web_app": {"url": config.MINI_APP_URL}}
-        _tell(
-            redis_client, "sendMessage", chat_id=chat["id"], parse_mode="HTML",
-            text=_text("help" if command == ["/help"] else "start", sender.get("language_code")),
-            reply_markup={"inline_keyboard": [[button]]},
-        )  # fmt: skip
+        _welcome(sender, chat["id"], db, redis_client, "help" if command == ["/help"] else "start")
+
+
+def _welcome(sender: dict, chat_id: int, db: Session, redis_client, key: str = "start") -> None:
+    """The app's button; a new person who has not joined the channel gets that link first."""
+    lang = sender.get("language_code")
+    join = None
+    if not has_telegram_account(db, sender["id"]):
+        join = channel.must_join(sender["id"])
+    if join:
+        key = "join"
+        rows = [
+            [{"text": _text("join_button", lang), "url": join}],
+            [{"text": _text("joined_button", lang), "callback_data": "joined"}],
+        ]
+    else:
+        rows = [[{"text": "⚽ EdgeAI", "web_app": {"url": config.MINI_APP_URL}}]]
+    _tell(
+        redis_client, "sendMessage", chat_id=chat_id, parse_mode="HTML",
+        text=_text(key, lang), reply_markup={"inline_keyboard": rows},
+    )  # fmt: skip
 
 
 def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
@@ -269,7 +345,19 @@ def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
             text=text,
         )
 
-    if not is_owner(query.get("from", {}).get("id")):
+    sender = query.get("from", {})
+    if query.get("data") == "joined":
+        if channel.must_join(sender["id"]):
+            _tell(
+                redis_client, "answerCallbackQuery", callback_query_id=query["id"],
+                text=_text("not_joined", sender.get("language_code")), show_alert=True,
+            )  # fmt: skip
+        else:
+            answer("✅")
+            if config.MINI_APP_URL:
+                _welcome(sender, sender["id"], db, redis_client)
+        return
+    if not is_owner(sender.get("id")):
         return answer("Not allowed")
     action, _, raw_id = (query.get("data") or "").partition(":")
     try:

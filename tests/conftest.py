@@ -26,6 +26,7 @@ os.environ.update(
         "PAYMENT_CARD": "",
         "PAYMENT_CLICK_URL": "",
         "MINI_APP_URL": "",
+        "CHANNEL_ID": "0",
         "ADMIN_PHONE": "",
         "ADMIN_PASSWORD": "",
         "LOGIN_RATE_LIMIT": "5",
@@ -91,6 +92,7 @@ def client(monkeypatch):
     from src.api import app
     from src.api.deps import get_db, get_redis
     from src.models import (
+    ChannelPost,
         ApiKey,
         Activity,
         Base,
@@ -118,6 +120,7 @@ def client(monkeypatch):
         RefreshToken.__table__,
         Match.__table__,
         Prediction.__table__,
+        ChannelPost.__table__,
         Team.__table__,
         TeamRating.__table__,
         PlanPrice.__table__,

@@ -244,6 +244,9 @@ EMAIL_SIGNUP = _bool("EMAIL_SIGNUP", False)
 ADMIN_TELEGRAM_ID = _int("ADMIN_TELEGRAM_ID", "0")
 PAYMENT_CARD = os.getenv("PAYMENT_CARD", "").strip()
 PAYMENT_CLICK_URL = os.getenv("PAYMENT_CLICK_URL", "").strip()
+# The public channel new people must join and the daily job posts to (src/channel.py). The
+# bot must be its admin. 0: no channel, nobody is asked to join.
+CHANNEL_ID = _int("CHANNEL_ID", "0")
 MINI_APP_URL = os.getenv("MINI_APP_URL", "").strip()  # the button under /start
 # The owner's panel inside the Mini App (src/api/routers/panel.py). It exists only for the
 # Telegram account ADMIN_TELEGRAM_ID, which must also type this phone number and password.

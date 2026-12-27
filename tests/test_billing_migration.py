@@ -92,7 +92,7 @@ def test_paid_orgs_get_equivalent_subscriptions_and_rollback_restores_plans(engi
         prices = conn.execute(
             text(
                 "SELECT plan, period, days, currency, amount_minor FROM plan_prices "
-                "ORDER BY plan, days"
+                "ORDER BY currency, plan, days"
             )
         ).all()
         assert [tuple(p) for p in prices] == [
@@ -100,6 +100,10 @@ def test_paid_orgs_get_equivalent_subscriptions_and_rollback_restores_plans(engi
             ("max", "month", 30, "UZS", 50_000_000),
             ("pro", "week", 7, "UZS", 6_700_000),
             ("pro", "month", 30, "UZS", 20_000_000),
+            ("max", "week", 7, "XTR", 1050),
+            ("max", "month", 30, "XTR", 3500),
+            ("pro", "week", 7, "XTR", 470),
+            ("pro", "month", 30, "XTR", 1400),
         ]
 
     _alembic("downgrade", BEFORE)

@@ -35,6 +35,7 @@ from src.api.routers import me as me_router
 from src.api.routers import org as org_router
 from src.api.routers import panel as panel_router
 from src.api.routers import payments as payments_router
+from src.api.routers import stars as stars_router
 from src.api.routers import picks as picks_router
 from src.api.routers import predictions as predictions_router
 from src.api.routers import telegram_login as telegram_login_router
@@ -209,6 +210,7 @@ app.include_router(me_router.router, prefix="/v1/me", tags=["Me"])
 app.include_router(billing_router.router, prefix="/v1/billing", tags=["Billing"])
 app.include_router(panel_router.router, prefix="/v1", tags=["Owner panel"])
 app.include_router(payments_router.router, prefix="/v1", tags=["Payments"])
+app.include_router(stars_router.router, prefix="/v1", tags=["Payments"])
 app.include_router(
     predictions_router.router, prefix="/v1/predictions", tags=["Predictions"]
 )
