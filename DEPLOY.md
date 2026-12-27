@@ -185,7 +185,7 @@ outside Railway):
 ```bash
 export DATABASE_URL='<DATABASE_PUBLIC_URL>'
 venv/bin/python -m alembic upgrade head                          # if the api has not deployed yet
-venv/bin/python -m alembic current                               # expect k1a7c3d5b9f8 (head)
+venv/bin/python -m alembic current                               # expect l2b8d4e6c0a9 (head)
 venv/bin/python -m src.football_data load --dry-run              # rolls back; expect "skipped (unmapped) 0"
 venv/bin/python -m src.football_data load                        # E0, SP1, D1, I1, F1, seasons 2324-2627
 unset DATABASE_URL

@@ -103,6 +103,7 @@ def client(monkeypatch):
         Payment,
         PlanPrice,
         Prediction,
+        Referral,
         RefreshToken,
         Subscription,
         Team,
@@ -129,6 +130,7 @@ def client(monkeypatch):
         Subscription.__table__,
         UserPick.__table__,
         Activity.__table__,
+        Referral.__table__,
     ]
     # StaticPool: every session shares the ONE connection, or each new
     # connection gets its own separate, empty :memory: database.

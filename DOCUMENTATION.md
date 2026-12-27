@@ -380,6 +380,7 @@ docs at `http://127.0.0.1:8000/docs`. The docs (`/docs`, `/redoc`,
 | GET | `/v1/auth/me` | profile + `plan`, `ends_at`, `entitlements`, `free_league`, `free_league_changeable_at`, `needs_league_choice`, `available_leagues` (`{key, display_name}`) |
 | PUT | `/v1/me/free-league` `{league}` | choose the league of a "one league" plan (no plan is sold this way now) |
 | GET | `/v1/matches/{id}/info` | squads, scorers and each side's last five matches (ESPN's public feed, cached in Redis; `null` when it has nothing; 402 on a locked match) |
+| GET | `/v1/me/referral` | the caller's invite link (`null` without a paid monthly plan or Max), friends who joined and who paid. On a friend's first purchase both get 7 days (`src/billing/referrals.py`) |
 | GET | `/v1/billing/plans` | public catalog: entitlements + prices (integer tiyin and a display string) |
 | GET | `/v1/billing/subscription` | your org's current plan, when it ends, and its history |
 | POST | `/v1/admin/billing/grant` `{org_id, plan, days, reason}` | give an org a plan by hand (platform operator only) |

@@ -723,3 +723,25 @@ class Subscription(Base):
         CheckConstraint("ends_at >= starts_at", name="ck_subscriptions_period"),
         Index("ix_subscriptions_org_ends", "org_id", "ends_at"),
     )
+
+
+class Referral(Base):
+    """Who invited this Telegram account. Written when the friend opens the bot through an
+    invite link, before they have an account; the first link wins (src/billing/referrals.py)."""
+
+    __tablename__ = "referrals"
+
+    friend_telegram_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    inviter_id: Mapped[uuid_pkg.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # The friend's order that earned both free weeks; NULL until then.
+    order_id: Mapped[uuid_pkg.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("orders.id"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

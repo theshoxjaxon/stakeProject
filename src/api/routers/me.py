@@ -2,18 +2,28 @@
 
 PUT /v1/me/free-league — choose the one league a free plan sees in full. Any plan may
 set it (it only matters while the plan's entitlements say leagues == "one").
+GET /v1/me/referral    — the caller's invite link and how many friends used it.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from src.api.deps import Principal, enforce_daily_rate_limit, get_db
+from src import config
+from src.api.deps import (
+    Principal,
+    Viewer,
+    enforce_daily_rate_limit,
+    get_db,
+    require_viewer,
+)
+from src.billing import referrals
 from src.billing.access import UserContext, needs_league_choice
 from src.billing.entitlements import entitlements_for
 from src.billing.free_league import (
@@ -23,7 +33,9 @@ from src.billing.free_league import (
     set_free_league,
 )
 from src.billing.plans import plan_state
+from src.core import telegram_bot
 from src.leagues import available_leagues, display_name
+from src.models import User
 
 router = APIRouter()
 
@@ -89,3 +101,33 @@ def put_free_league(
             entitlements, UserContext(free_league=user.free_league)
         ),
     )
+
+
+@lru_cache(maxsize=1)  # a failure raises, so only a real answer is kept
+def _bot_username() -> str:
+    return telegram_bot.call("getMe")["username"]
+
+
+class ReferralResponse(BaseModel):
+    link: str | None  # None: no paid monthly plan or Max right now
+    joined: int
+    paid: int
+
+
+@router.get("/referral", response_model=ReferralResponse)
+def my_referral(
+    viewer: Viewer = Depends(require_viewer), db: Session = Depends(get_db)
+) -> ReferralResponse:
+    user = db.get(User, viewer.user_id)
+    link = None
+    if config.TELEGRAM_BOT_TOKEN and referrals.can_invite(
+        db, user.org_id, datetime.now(timezone.utc)
+    ):
+        try:
+            link = f"https://t.me/{_bot_username()}?start={referrals.code(user.id)}"
+        except telegram_bot.TelegramSendError as exc:
+            raise HTTPException(
+                status_code=502, detail={"error": "telegram_unreachable"}
+            ) from exc
+    joined, paid = referrals.counts(db, user.id)
+    return ReferralResponse(link=link, joined=joined, paid=paid)

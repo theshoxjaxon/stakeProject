@@ -179,6 +179,7 @@ MATRIX = [
     *_rows("GET", "/v1/leaderboard", _feed(200)),
     # picks: signed-in users only
     *_rows("GET", "/v1/me/picks", _user(200)),
+    *_rows("GET", "/v1/me/referral", _user(200)),
     *_rows(
         "PUT", "/v1/me/picks/{prediction_id}", _user(404),
         json={"outcome": "H"}, path="/v1/me/picks/999999",

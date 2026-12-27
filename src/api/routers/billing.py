@@ -126,7 +126,12 @@ def my_subscription(
                 starts_at=r.starts_at,
                 ends_at=r.ends_at,
                 source=r.source,
-                order_id=str(r.source_order) if r.source_order else None,
+                # a free week's order may be the friend's, not this org's
+                order_id=(
+                    str(r.source_order)
+                    if r.source_order and r.source != "invite"
+                    else None
+                ),
             )
             for r in rows
         ],

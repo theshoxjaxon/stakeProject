@@ -30,6 +30,7 @@ from src.api.routers import stars
 from src.api.routers.auth import has_telegram_account
 from src.api.deps import Viewer, get_db, get_redis, rate_limit, require_viewer
 from src.api.serializers import _as_utc
+from src.billing import referrals
 from src.billing.catalog import format_amount
 from src.billing.orders import create_order
 from src.billing.plans import grant_subscription
@@ -46,6 +47,16 @@ _TEXT = {
         "uz": "✅ Toʻlov tasdiqlandi. {plan} ochildi, {until} gacha amal qiladi.",
         "ru": "✅ Оплата подтверждена. {plan} открыт до {until}.",
         "en": "✅ Payment approved. {plan} is open until {until}.",
+    },
+    "gift_friend": {
+        "uz": "🎁 Taklif uchun 1 hafta bepul qoʻshildi. {plan} {until} gacha.",
+        "ru": "🎁 За приглашение добавлена бесплатная неделя. {plan} до {until}.",
+        "en": "🎁 You were invited, so a free week was added. {plan} until {until}.",
+    },
+    "gift_inviter": {
+        "uz": "🎁 Doʻstingiz reja sotib oldi. Sizga 1 hafta bepul {plan} qoʻshildi, {until} gacha.",
+        "ru": "🎁 Ваш друг купил тариф. Вам добавлена бесплатная неделя {plan}, до {until}.",
+        "en": "🎁 Your friend bought a plan. You got a free week of {plan}, until {until}.",
     },
     "rejected": {
         "uz": "❌ {amount} toʻlov topilmadi. Toʻlagan boʻlsangiz, ilovada qayta yuboring.",
@@ -233,6 +244,18 @@ def _identity(db: Session, user_id: uuid.UUID | None) -> Identity | None:
     ).scalar_one_or_none()
 
 
+def _announce(gifts: list[referrals.Gift], db: Session, redis_client: redis_lib.Redis) -> None:
+    """After the commit: open the free weeks at once and tell both people."""
+    for key, gift in zip(("gift_friend", "gift_inviter"), gifts):
+        invalidate_plan_cache(redis_client, gift.org_id)
+        if who := _identity(db, gift.user_id):
+            text = _text(
+                key, who.language_code, plan=gift.plan.capitalize(),
+                until=gift.until.strftime("%d.%m.%Y"),
+            )  # fmt: skip
+            _tell(redis_client, "sendMessage", chat_id=int(who.provider_subject), text=text)
+
+
 def _tell(redis_client: redis_lib.Redis, method: str, **params: Any) -> None:
     """A message that may fail without undoing what was already saved."""
     try:
@@ -272,7 +295,7 @@ def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> No
     lang = sender.get("language_code")
     if event := message.get("successful_payment"):
         if done := stars.paid(event, sender["id"], db, redis_client):
-            plan, until, charge = done
+            plan, until, charge, gifts = done
             text = _text("approved", lang, plan=plan.capitalize(), until=until.strftime("%d.%m.%Y"))
             _tell(redis_client, "sendMessage", chat_id=chat["id"], text=text)
             _tell(
@@ -280,6 +303,7 @@ def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> No
                 text=f"⭐ {event['total_amount']} · {plan.capitalize()} · user {sender['id']}\n"
                 f"To refund: /refund {charge}",
             )  # fmt: skip
+            _announce(gifts, db, redis_client)
         return
     words = (message.get("text") or "").split()
     command = words[:1]
@@ -313,6 +337,8 @@ def _on_message(message: dict, db: Session, redis_client: redis_lib.Redis) -> No
     else:  # anything else, /admin from a stranger included, gets the ordinary welcome
         if command == ["/start"]:
             activity.record(db, "bot", "start", f"tg:{sender.get('id')}")
+            if len(words) > 1 and not has_telegram_account(db, sender["id"]):
+                referrals.remember(db, sender["id"], words[1])
         _welcome(sender, chat["id"], db, redis_client, "help" if command == ["/help"] else "start")
 
 
@@ -382,6 +408,7 @@ def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
     amount = format_amount(int(order.amount_minor), order.currency)
     who = _identity(db, order.user_id)
     lang = who.language_code if who else None
+    gifts: list[referrals.Gift] = []
     if action == "ok":
         now = datetime.now(timezone.utc)
         order.status, order.paid_at, payment.state = "paid", now, "approved"
@@ -389,6 +416,7 @@ def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
             db, order.org_id, price.plan, price.days, "purchase", order, now
         )
         until = max(_as_utc(s.ends_at) for s in created).strftime("%d.%m.%Y")
+        gifts = referrals.reward(db, order, price.plan, now)
         note = _text("approved", lang, plan=price.plan.capitalize(), until=until)
         verdict = f"✅ Approved, until {until}"
     else:
@@ -408,3 +436,4 @@ def _on_button(query: dict, db: Session, redis_client: redis_lib.Redis) -> None:
         )  # fmt: skip
     if who:
         _tell(redis_client, "sendMessage", chat_id=int(who.provider_subject), text=note)
+    _announce(gifts, db, redis_client)

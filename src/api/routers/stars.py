@@ -26,6 +26,7 @@ from src import config
 from src.api import health
 from src.api.deps import Viewer, get_db, get_redis, rate_limit, require_viewer
 from src.api.serializers import _as_utc
+from src.billing import referrals
 from src.billing.orders import create_order
 from src.billing.plans import grant_subscription
 from src.billing.service import invalidate_plan_cache
@@ -104,7 +105,7 @@ def may_pay(event: dict, db: Session) -> bool:
 
 
 def paid(event: dict, payer: int, db: Session, redis_client: redis_lib.Redis):
-    """Open the plan. (order, plan, until), or None when there is nothing new to say.
+    """Open the plan. (plan, until, charge, gifts), or None when there is nothing new to say.
 
     Telegram repeats an update until it gets a 200, so the charge id is applied once and
     an unexpected error is left to surface: the next delivery tries again."""
@@ -137,10 +138,11 @@ def paid(event: dict, payer: int, db: Session, redis_client: redis_lib.Redis):
     )
     until = max(_as_utc(s.ends_at) for s in created)
     org_id, plan = order.org_id, price.plan
+    gifts = referrals.reward(db, order, plan, now)
     db.commit()
     invalidate_plan_cache(redis_client, org_id)
     logger.info("star payment %s: %s until %s", charge, plan, until)
-    return plan, until, charge
+    return plan, until, charge, gifts
 
 
 def refund(charge: str, db: Session, redis_client: redis_lib.Redis) -> str:
@@ -169,15 +171,18 @@ def refund(charge: str, db: Session, redis_client: redis_lib.Redis) -> str:
     payment.state = order.status = "refunded"
     # ponytail: Pro time that an upgrade turned into Max days is not given back, and later
     # periods do not move forward. Grant days by hand in the panel if it ever matters.
+    # The free weeks of an invited friend's payment carry its order too, so they close here.
+    org_ids = {order.org_id}
     for sub in db.execute(
         select(Subscription).where(Subscription.source_order == order.id)
     ).scalars():
+        org_ids.add(sub.org_id)
         if _as_utc(sub.ends_at) > now:
             sub.starts_at = min(_as_utc(sub.starts_at), now)
             sub.ends_at = now
-    org_id = order.org_id
     db.commit()
-    invalidate_plan_cache(redis_client, org_id)
+    for org_id in org_ids:
+        invalidate_plan_cache(redis_client, org_id)
     return "Refunded. The plan is closed."
 
 
