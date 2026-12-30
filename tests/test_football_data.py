@@ -210,3 +210,97 @@ def test_the_cli_reports_unmapped_names_and_exits_2(
     assert "E0: Wolves" in capsys.readouterr().out
     with Session(eng) as s:
         assert s.scalar(select(func.count()).select_from(Match)) == 0
+
+
+class _Resp:
+    def __init__(self, status: int = 200):
+        self.status_code, self.content = status, HEADER.encode()
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise fd.requests.HTTPError(response=self)
+
+
+def _site(monkeypatch, *answers) -> list:
+    """requests.get gives these answers in turn; returns the list of calls made."""
+    calls, queue = [], list(answers)
+
+    def get(url, timeout):
+        calls.append(url)
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(fd.requests, "get", get)
+    monkeypatch.setattr(fd.time, "sleep", lambda _s: None)
+    return calls
+
+
+def test_a_download_is_retried_after_a_timeout_and_a_server_error(
+    tmp_path, monkeypatch
+) -> None:
+    calls = _site(monkeypatch, fd.requests.ReadTimeout(), _Resp(503), _Resp())
+    assert fd.fetch_csv("E0", "2526", cache_dir=tmp_path).read_text() == HEADER
+    assert len(calls) == 3
+
+
+def test_a_download_gives_up_after_three_tries_and_never_retries_a_404(
+    tmp_path, monkeypatch
+) -> None:
+    calls = _site(monkeypatch, *[fd.requests.ReadTimeout() for _ in range(3)])
+    with pytest.raises(fd.requests.ReadTimeout):
+        fd.fetch_csv("E0", "2526", cache_dir=tmp_path)
+    assert len(calls) == 3
+
+    calls = _site(monkeypatch, _Resp(404))
+    with pytest.raises(fd.requests.HTTPError):
+        fd.fetch_csv("E0", "2526", cache_dir=tmp_path)
+    assert len(calls) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def _cli(monkeypatch, fetch):
+    eng = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(eng)
+    monkeypatch.setattr(fd, "fetch_csv", fetch)
+    monkeypatch.setattr(fd, "init_db", lambda *_a, **_k: None)
+    monkeypatch.setattr(fd, "get_engine", lambda *_a, **_k: eng)
+    monkeypatch.setattr(fd, "load_aliases", lambda: ALIASES)
+    return eng
+
+
+def test_one_failed_file_does_not_lose_the_others_but_the_step_still_fails(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    good = _csv(tmp_path, SUMMER)
+
+    def fetch(division, season, refresh=False):
+        if season == "2425":
+            raise fd.requests.ReadTimeout("slow")
+        return good
+
+    eng = _cli(monkeypatch, fetch)
+    code = fd.main(["load", "--leagues", "E0", "--seasons", "2425", "2526"])
+
+    assert code == 1
+    assert "E0 2425" in capsys.readouterr().out
+    with Session(eng) as s:
+        assert s.scalar(select(func.count()).select_from(Match)) == 1
+
+
+def test_the_load_stops_asking_a_site_that_is_down(monkeypatch, capsys) -> None:
+    asked = []
+
+    def fetch(division, season, refresh=False):
+        asked.append((division, season))
+        raise fd.requests.ConnectionError("down")
+
+    _cli(monkeypatch, fetch)
+    assert fd.main(["load"]) == 1
+    assert len(asked) == fd.MAX_FAILED_FILES
+    assert "F1 2627" in capsys.readouterr().out  # not asked for, still reported

@@ -45,6 +45,8 @@ URL = "https://www.football-data.co.uk/mmz4281/{season}/{division}.csv"
 CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "football_data"
 ALIASES_PATH = Path(__file__).resolve().parent / "data" / "team_aliases.csv"
 ODDS_BOOKMAKER = "football-data:AvgC"  # market-average closing 1X2 odds
+TRIES = 3  # per file: the site sometimes times out
+MAX_FAILED_FILES = 3  # then the site is down: don't hold up the forecasts any longer
 _UK = ZoneInfo("Europe/London")  # football-data times are UK local time
 
 
@@ -86,8 +88,18 @@ def fetch_csv(
     path = cache_dir / f"{division}_{season}.csv"
     if path.exists() and not refresh:
         return path
-    resp = requests.get(URL.format(season=season, division=division), timeout=30)
-    resp.raise_for_status()
+    for attempt in range(1, TRIES + 1):
+        try:
+            resp = requests.get(
+                URL.format(season=season, division=division), timeout=30
+            )
+            resp.raise_for_status()
+            break
+        except requests.RequestException as exc:
+            refused = exc.response is not None and exc.response.status_code < 500
+            if refused or attempt == TRIES:
+                raise
+            time.sleep(5 * attempt)
     cache_dir.mkdir(parents=True, exist_ok=True)
     path.write_bytes(resp.content)
     time.sleep(1)  # be polite to a free site
@@ -254,12 +266,19 @@ def main(argv: list[str] | None = None) -> int:
     ld.add_argument("--refresh", action="store_true", help="re-download cached CSVs")
     args = ap.parse_args(argv)
 
-    matches, per_file = [], []
+    matches, per_file, failed, missing = [], [], 0, []
     for division in args.leagues:
         for season in args.seasons:
-            rows, unscored = read_matches(
-                fetch_csv(division, season, refresh=args.refresh), division
-            )
+            if failed >= MAX_FAILED_FILES:
+                missing.append(f"{division} {season}: not tried, the site looks down")
+                continue
+            try:
+                path = fetch_csv(division, season, refresh=args.refresh)
+            except requests.RequestException as exc:
+                failed += 1
+                missing.append(f"{division} {season}: {type(exc).__name__}")
+                continue
+            rows, unscored = read_matches(path, division)
             matches += rows
             per_file.append((division, season, len(rows), unscored))
 
@@ -282,7 +301,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             session.commit()
     _print_report(rep, per_file, args.dry_run)
-    return 0
+    for line in missing:
+        print(f"  NOT DOWNLOADED {line}")
+    return 1 if missing else 0  # what did arrive is saved; the job still shows the failure
 
 
 if __name__ == "__main__":
